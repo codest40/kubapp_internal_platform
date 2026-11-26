@@ -139,3 +139,6 @@ The simplest recommended arrangement is:
 This arrangement allows the database to operate in either local or cross mode relative to KUBAPP, while sys_monitor operates in cross-account mode.
 
 The final network configuration determines the database's operating mode.
+
+> NOTE: ~/.aws/config profiles and ~/.aws/credrentials must be setup for this to work
+- sample file [profile.config.example]
