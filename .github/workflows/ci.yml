@@ -53,7 +53,7 @@ on:
       llm_provider:
         description: LLM provider
         required: false
-        default: ollama
+        default: google
         type: choice
         options:
           - inherit
@@ -192,8 +192,9 @@ jobs:
           DOCKER_USER: "${{ secrets.DOCKER_USER }}"
           DOCKER_PASS: "${{ secrets.DOCKER_PASS }}"
           SONAR_ENABLED: "${{ env.SONAR_ENABLED }}"
-          SONAR_HOST_URL: "https://sonar.rundailytest.site"
-          SONAR_TOKEN: "squ_e4f5754b87013e4db20c6af7fcaa4d381390bfc3"
+          SONAR_HOST_URL: "${{ vars.SONAR_HOST_URL }}"
+          SONAR_TOKEN: "${{ secrets.SONAR_TOKEN }}"
+          SONAR_CLEANUP_ENABLED: "false"
           STRICT_MODE: "${{ env.STRICT_MODE }}"
           FAIL_MODE: "${{ env.FAIL_MODE }}"
           ENV: "${{ env.ENV }}"
