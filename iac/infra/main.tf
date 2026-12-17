@@ -49,8 +49,8 @@ module "sg_prep" {
   from_port_fargate_app = 4000
   to_port_fargate_app   = 4000
 
-  from_port_db_access = 6379
-  to_port_db_access   = 6379
+  from_port_db_access = 5432
+  to_port_db_access   = 5432
 
   private_subnets_cidr  = local.private_subnets_cidr
   custom_sg_definitions = {}
