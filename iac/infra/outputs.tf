@@ -147,8 +147,8 @@ output "db_access_security_group_id" {
   value = module.security.sg_ids["db_access"]
 }
 
-output "private_subnet_ids" {
-  value = module.network.private_subnet_ids
+output "workload_private_subnet_ids" {
+  value = module.network.workload_private_subnet_ids
 }
 
 output "rds_proxy_private_subnet_ids" {

@@ -6,7 +6,7 @@ output "public_subnet_ids" {
   value = aws_subnet.public[*].id
 }
 
-output "private_subnet_ids" {
+output "workload_private_subnet_ids" {
   value = [
     for index in var.workload_private_subnet_indices :
     aws_subnet.private[index].id

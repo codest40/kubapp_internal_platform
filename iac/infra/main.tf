@@ -134,7 +134,7 @@ module "eks" {
   cluster_name       = local.cluster_name
   kubernetes_version = var.kubernetes_v
   vpc_id             = module.network.vpc_id
-  private_subnet_ids = module.network.private_subnet_ids
+  private_subnet_ids = module.network.workload_private_subnet_ids
 
   cluster_role_arn                       = module.iam_core.eks_cluster_role_arn
   node_role_arn                          = module.iam_core.node_group_role_arn
@@ -195,7 +195,7 @@ module "efs" {
   vpc_cidr     = local.vpc_cidr
   name_prefix  = local.name_prefix
   cluster_name = local.cluster_name
-  subnet_ids   = module.network.private_subnet_ids
+  subnet_ids   = module.network.workload_private_subnet_ids
   tags = merge(local.common_tags, {
     resource-type = "efs"
     layer         = "storage"
