@@ -1,6 +1,7 @@
 # Network Infrastructure Update — Version 1
 
 ## Overview
+This directory contains an extracted section of the KUBAPP infrastructure, presented to highlight the network implementation and the changes introduced during this iteration.
 
 This version contains the initial implementation of the network infrastructure, including the first adjustments made to support an additional private subnet for Amazon RDS Proxy.
 
