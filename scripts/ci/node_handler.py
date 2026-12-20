@@ -1,5 +1,4 @@
 from pathlib import Path
-
 from reuse import (
     get_latest_commit_id,
     run_platform_command,
@@ -11,7 +10,7 @@ from dependency_mgt import stage_dependency
 from platform_decision import KUBAPP_DECISION
 from ai_analysis import analyze_data
 from run_ci import CIRunner
-
+from error_handler import record_pipeline_error
 
 class NodeHandler:
     def __init__(
@@ -57,14 +56,19 @@ class NodeHandler:
 
         self.staged_dependencies = None
 
+    def enter_error(self, stage, error, fail=True):
+        record_pipeline_error(app_name=self.app_name, stage=stage, error=error)
+        if fail:
+          raise RuntimeError(error)
+
     def ensure_var_exist(self, function, command):
         result = self.ci_commands.get(command)
-
         if not result:
-            raise RuntimeError(
+            error = (
                 f"[{self.app_name}] {function.upper()} GATE FAILED: "
                 "Command is unavailable or not correctly configured."
             )
+            self.enter_error("command_validation", error)
 
         if (
             not isinstance(result, list)
@@ -74,37 +78,36 @@ class NodeHandler:
                 for item in result
             )
         ):
-            raise RuntimeError(
+            error = (
                 f"[{self.app_name}] {function.upper()} GATE FAILED: "
                 "Configured command must be a nonempty list of strings."
             )
-
+            self.enter_error("command_validation", error)
         print(
             f"[{self.app_name}] {function.upper()} command: "
             f"{' '.join(result)}"
         )
-
         return result
 
     def install_dependencies(self):
         """Stage npm dependencies in the controlled Node.js environment."""
         if self.app_dir is None or not self.app_dir.is_dir():
-            raise RuntimeError(
-                f"[{self.app_name}] Application directory is unavailable."
-            )
+            error = (f"[{self.app_name}] Application directory is unavailable.")
+            self.enter_error("check_app_dir", error)
 
         if self.manifest is None:
-            raise RuntimeError(
-                f"[{self.app_name}] package.json manifest is unavailable."
-            )
+            error = (f"[{self.app_name}] package.json manifest is unavailable.")
+            self.enter_error("check_manifest", error)
+
         package_manifest = Path(self.manifest)
         if not package_manifest.is_absolute():
             package_manifest = self.app_dir / package_manifest
         if not package_manifest.is_file():
-            raise RuntimeError(
+            error = (
                 f"[{self.app_name}] Missing package.json. "
                 "Node.js dependency staging cannot continue."
             )
+            self.enter_error("check_package_manifest", error)
 
         extra_manifests = [
             Path(item) for item in self.extra_manifests
@@ -119,27 +122,31 @@ class NodeHandler:
         )
 
         if package_lock is None:
-            raise RuntimeError(
+            error = (
                 f"[{self.app_name}] package-lock.json was not supplied "
                 "through EXTRA_MANIFESTS."
             )
+            self.enter_error("check_package_lock", error)
 
         if not package_lock.is_file():
-            raise RuntimeError(
+            error = (
                 f"[{self.app_name}] Missing package-lock.json. "
                 "KUBAPP requires a committed npm lockfile and does not "
                 "fall back to npm install."
             )
+            self.enter_error("check_package_lock", error)
 
         if self.execution_image is None:
-            raise RuntimeError(
+            error = (
                 f"[{self.app_name}] No Node.js execution image configured."
             )
+            self.enter_error("check_image", error)
 
         if self.component_environment is None:
-            raise RuntimeError(
+            error = (
                 f"[{self.app_name}] Component environment is unavailable."
             )
+            self.enter_error("check_component_environment", error)
 
         print(
             f"[{self.app_name}] Preparing npm dependencies "
@@ -221,10 +228,12 @@ class NodeHandler:
 
     def build_from_dockerfile(self):
         if not self.dockerfile:
-            print(
+            error = (
                 f"[{self.app_name}] No Dockerfile found. "
                 "Skipping Docker build..."
             )
+            self.enter_error("check_dockerfile", error, fail=False)
+            print(error)
             return None
 
         result = analyze_data({

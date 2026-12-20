@@ -1,0 +1,88 @@
+compatibility:
+  version:
+    major: 9
+    minor: 9
+
+  api:
+    projects:
+      create:
+        parameter_specs:
+          project:
+            required: true
+          name:
+            required: true
+
+    quality_profiles:
+      add_project:
+        parameter_specs:
+          language:
+            required: true
+          qualityProfile:
+            required: true
+          project:
+            required: true
+
+    quality_gates:
+      select:
+        parameter_specs:
+          gateId:
+            required: true
+          projectKey:
+            required: true
+
+      create:
+        parameter_specs:
+          name:
+            required: true
+            max_length: 100
+
+      show:
+        parameter_specs:
+          name:
+            required: true
+            mutually_exclusive_with: id
+
+          id:
+            supported: true
+            deprecated: true
+            preferred: false
+
+      create_condition:
+        parameter_specs:
+          gateName:
+            required: true
+            preferred: true
+
+          gateId:
+            supported: true
+            deprecated: true
+
+          metric:
+            required: true
+
+          op:
+            required: false
+            allowed_values:
+              - LT
+              - GT
+
+          error:
+            required: true
+            max_length: 64
+
+      update_condition:
+        parameter_specs:
+          id:
+            required: true
+
+          metric:
+            required: true
+
+          op:
+            required: true
+            allowed_values:
+              - LT
+              - GT
+
+          error:
+            required: true

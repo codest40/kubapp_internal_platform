@@ -1,0 +1,121 @@
+compatibility:
+  api:
+    authentication:
+      method: basic
+      token_as_username: true
+      password: ""
+
+    projects:
+      search:
+        method: GET
+        endpoint: /api/projects/search
+        parameters:
+          project_key: projects
+          page: p
+          page_size: ps
+
+      create:
+        method: POST
+        endpoint: /api/projects/create
+        parameters:
+          project_key: project
+          name: name
+
+      delete:
+        method: POST
+        endpoint: /api/projects/delete
+        parameters:
+          project_key: project
+
+    quality_gates:
+      create:
+        method: POST
+        endpoint: /api/qualitygates/create
+        parameters:
+          name: name
+
+      show:
+        method: GET
+        endpoint: /api/qualitygates/show
+        parameters:
+          name: name
+
+      create_condition:
+        method: POST
+        endpoint: /api/qualitygates/create_condition
+        parameters:
+          gate_name: gateName
+          metric: metric
+          operator: op
+          error_threshold: error
+
+      update_condition:
+        method: POST
+        endpoint: /api/qualitygates/update_condition
+        parameters:
+          condition_id: id
+          metric: metric
+          operator: op
+          error_threshold: error
+
+      delete_condition:
+        method: POST
+        endpoint: /api/qualitygates/delete_condition
+        parameters:
+          condition_id: id
+
+      select:
+        method: POST
+        endpoint: /api/qualitygates/select
+        parameters:
+          gate_id: gateId
+          project_key: projectKey
+
+      list:
+        method: GET
+        endpoint: /api/qualitygates/list
+
+    quality_profiles:
+      search:
+        method: GET
+        endpoint: /api/qualityprofiles/search
+        parameters:
+          language: language
+
+      create:
+        method: POST
+        endpoint: /api/qualityprofiles/create
+        parameters:
+          name: name
+          language: language
+
+      add_project:
+        method: POST
+        endpoint: /api/qualityprofiles/add_project
+        parameters:
+          language: language
+          quality_profile: qualityProfile
+          project_key: project
+
+      activate_rule:
+        method: POST
+        endpoint: /api/qualityprofiles/activate_rule
+        parameters:
+          profile_key: key
+          rule: rule
+
+      deactivate_rule:
+        method: POST
+        endpoint: /api/qualityprofiles/deactivate_rule
+        parameters:
+          profile_key: key
+          rule: rule
+
+      active_rules:
+        method: GET
+        endpoint: /api/rules/search
+        parameters:
+          profile_key: qprofile
+          activation: activation
+          page: p
+          page_size: ps

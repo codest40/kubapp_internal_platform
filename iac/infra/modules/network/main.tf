@@ -145,7 +145,7 @@ resource "aws_subnet" "private" {
 ############################################
 resource "aws_eip" "nat" {
   for_each = var.private_azs
-  domain = "vpc"
+  domain   = "vpc"
   tags = merge(var.tags, {
     Name          = "${var.name}-nat-eip-${each.key}"
     resource-type = "eip"
@@ -221,8 +221,8 @@ resource "aws_route_table" "private" {
 # Private Route Table Association
 ############################################
 resource "aws_route_table_association" "private" {
-  for_each     = var.private_subnets
-  subnet_id = aws_subnet.private[each.key].id
+  for_each       = var.private_subnets
+  subnet_id      = aws_subnet.private[each.key].id
   route_table_id = aws_route_table.private[each.value.az].id
 }
 

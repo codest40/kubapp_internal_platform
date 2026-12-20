@@ -333,9 +333,7 @@ def _validate_execution_config(config, errors):
         errors.append("use_script must be a boolean.")
         use_script = False
 
-    ci_scripts = config.get("ci_scripts", [])
-    if ci_scripts is None:
-        ci_scripts = []
+    ci_scripts = config.get("ci_scripts")
 
     if use_script:
         if not _require_string_list(
@@ -343,32 +341,24 @@ def _validate_execution_config(config, errors):
             "ci_scripts",
             errors,
         ):
-            ci_scripts = []
+            ci_scripts = None
 
-        ci_commands = config.get("ci_commands", {})
-        if ci_commands not in ({}, None):
-            errors.append(
-                "ci_commands must be omitted or empty when "
-                "use_script is true."
-            )
-    else:
+    elif ci_scripts is not None:
         if not _require_string_list(
             ci_scripts,
             "ci_scripts",
             errors,
             allow_empty=True,
         ):
-            ci_scripts = []
+            ci_scripts = None
 
-        ci_commands = config.get("ci_commands", {})
-        if ci_commands is None:
-            ci_commands = {}
+    ci_commands = config.get("ci_commands")
 
-        if not isinstance(ci_commands, dict):
-            errors.append(
-                "ci_commands must be a mapping when provided."
-            )
-            ci_commands = {}
+    if ci_commands is not None and not isinstance(ci_commands, dict):
+        errors.append(
+            "ci_commands must be a mapping when provided."
+        )
+        ci_commands = None
 
     extra_ci_commands = config.get("extra_ci_commands", {})
     if extra_ci_commands is None:
@@ -382,7 +372,6 @@ def _validate_execution_config(config, errors):
 
     return {
         "use_script": use_script,
-
         "ci_scripts": ci_scripts,
         "ci_commands": ci_commands,
         "extra_ci_commands": extra_ci_commands,
@@ -410,7 +399,7 @@ def _validate_healthcheck(extra_ci_config, errors):
         )
         return extra_ci_config
 
-    for port_name in ("app_port", "host_port"):
+    for port_name in ("app_port",):
         if port_name not in healthcheck:
             errors.append(
                 f"extra_ci_config.healthcheck.{port_name} is required."
@@ -423,7 +412,6 @@ def _validate_healthcheck(extra_ci_config, errors):
             )
 
     endpoints = healthcheck.get("endpoints")
-
     if _require_string_list(
         endpoints,
         "extra_ci_config.healthcheck.endpoints",
@@ -546,7 +534,6 @@ def _validate_manifest_paths(manifest_paths, runtime, errors):
                 f"to runtime '{expected_runtime}', but the detected "
                 f"runtime is '{detected_runtime}'."
             )
-
     return runtime_manifest_paths[0], validated_paths
 
 

@@ -11,9 +11,11 @@ import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
-
 import httpx
 
+CI_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(CI_DIR))
+from error_handler import record_pipeline_error
 
 SUPPORTED_PROVIDERS = {"ollama", "openai", "google"}
 REQUEST_TIMEOUT = 30.0
@@ -25,11 +27,13 @@ OLLAMA_PULL_TIMEOUT = 3600.0
 class ProviderSetupError(RuntimeError):
     """Raised when the selected provider cannot be prepared."""
 
+def enter_error(error, app_name="general_report", stage="ai_provider_setup"):
+    record_pipeline_error(app_name=app_name, stage=stage, error=error)
+    raise ProviderSetupError(error)
 
 def get_setting(name, default=""):
     """Return a trimmed environment setting with temporary diagnostics."""
     value = os.environ.get(name, default).strip()
-
     diagnostic_names = {
         "LLM_PROVIDER",
         "OLLAMA_MODEL",
@@ -47,20 +51,21 @@ def get_setting(name, default=""):
         )
     return value
 
-def get_provider():
+def get_provider(app_name):
     """Resolve and validate the selected provider."""
     provider = get_setting("LLM_PROVIDER", "ollama").lower()
 
     if provider not in SUPPORTED_PROVIDERS:
         supported = ", ".join(sorted(SUPPORTED_PROVIDERS))
-        raise ProviderSetupError(
+        error = (
             f"Unsupported LLM_PROVIDER={provider!r}. "
             f"Supported providers: {supported}."
         )
+        enter_error(error, app_name=app_name)
     return provider
 
 
-def get_model(provider):
+def get_model(app_name, provider):
     """Resolve the common model setting or provider-specific fallback."""
     model_variable = {
         "ollama": "OLLAMA_MODEL",
@@ -69,17 +74,16 @@ def get_model(provider):
     }[provider]
 
     model =  get_setting(model_variable)
-
     if not model:
-        raise ProviderSetupError(
+        error = (
             f"No model configured for provider {provider!r}. "
-            f"Set LLM_MODEL or {model_variable}."
+            f"Set {model_variable}."
         )
-
+        enter_error(error, app_name=app_name, stage="provider_model")
     return model
 
 
-def normalize_ollama_host():
+def normalize_ollama_host(app_name):
     """Return the HTTP endpoint and Ollama server bind address."""
     configured_host = get_setting(
         "OLLAMA_HOST",
@@ -100,17 +104,16 @@ def normalize_ollama_host():
         or parsed.username
         or parsed.password
     ):
-        raise ProviderSetupError(
+        error = (
             "OLLAMA_HOST must be a valid HTTP host and port, "
             "without a path, query, credentials, or fragment."
         )
-
+        enter_error(error, app_name=app_name, stage="ollama_provider_validation")
     try:
         port = parsed.port
     except ValueError as exc:
-        raise ProviderSetupError(
-            "OLLAMA_HOST contains an invalid port."
-        ) from exc
+        error = f"OLLAMA_HOST contains an invalid port. {exc}"
+        enter_error(error, app_name=app_name, stage="ollama_provider_validation")
 
     if port is None:
         port = 80
@@ -126,7 +129,7 @@ def normalize_ollama_host():
     return endpoint, bind_address
 
 
-def run_checked(command, label, timeout=300):
+def run_checked(app_name, command, label, timeout=300):
     """Run a command without exposing arbitrary command output."""
     try:
         result = subprocess.run(
@@ -137,69 +140,64 @@ def run_checked(command, label, timeout=300):
             timeout=timeout,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ProviderSetupError(
-            f"{label} could not be completed."
-        ) from exc
-
+        error = f"{label} could not be completed. {exc}"
+        enter_error(error, app_name=app_name)
     if result.returncode != 0:
-        raise ProviderSetupError(
-            f"{label} failed with exit code {result.returncode}."
-        )
-
+        error = f"{label} failed with exit code {result.returncode}."
+        enter_error(error, app_name=app_name)
     return result
 
 
-def http_get(client, url, label, **kwargs):
+def http_get(app_name, client, url, label, **kwargs):
     """Perform an HTTP GET with sanitized error reporting."""
     try:
         response = client.get(url, **kwargs)
     except httpx.HTTPError as exc:
-        raise ProviderSetupError(
+        error = (
             f"{label} failed. Check network connectivity "
-            "and provider configuration."
-        ) from exc
+            f"and provider configuration. {exc}"
+        )
+        enter_error(error, app_name=app_name)
 
     if not 200 <= response.status_code < 300:
-        raise ProviderSetupError(
+        error = (
             f"{label} returned HTTP {response.status_code}. "
             "Check credentials, permissions, and configuration."
         )
+        enter_error(error, app_name=app_name)
 
     try:
         data = response.json()
     except ValueError as exc:
-        raise ProviderSetupError(
-            f"{label} returned invalid JSON."
-        ) from exc
+        error = f"{label} returned invalid JSON. {exc}"
+        enter_error(error, app_name=app_name)
 
     if not isinstance(data, dict):
-        raise ProviderSetupError(
-            f"{label} returned an unexpected response format."
-        )
+        error = f"{label} returned an unexpected response format."
+        enter_error(error, app_name=app_name)
 
     return data
 
 
-def install_ollama_if_needed():
+def install_ollama_if_needed(app_name):
     """Install Ollama only when its executable is unavailable."""
     if shutil.which("ollama"):
         print("[LLM setup] Ollama is already installed.")
         return
 
     if platform.system() != "Linux":
-        raise ProviderSetupError(
-            "Automatic Ollama installation currently supports Linux."
-        )
+        error = "Automatic Ollama installation currently supports Linux only."
+        enter_error(error, app_name=app_name)
 
     if not shutil.which("curl") or not shutil.which("sudo"):
-        raise ProviderSetupError(
-            "Installing Ollama requires curl and sudo."
-        )
+        error = "Installing Ollama requires curl and sudo."
+        enter_error(error, app_name=app_name)
 
     installer = Path("/tmp/kubapp-ollama-install.sh")
 
     try:
         run_checked(
+            app_name,
             [
                 "curl",
                 "-fsSL",
@@ -211,6 +209,7 @@ def install_ollama_if_needed():
         )
 
         run_checked(
+            app_name,
             ["sudo", "sh", str(installer)],
             "Installing Ollama",
             timeout=600,
@@ -219,11 +218,11 @@ def install_ollama_if_needed():
         installer.unlink(missing_ok=True)
 
     if not shutil.which("ollama"):
-        raise ProviderSetupError(
+        error = (
             "Ollama installation completed, but its executable "
             "could not be found."
         )
-
+        enter_error(error, app_name=app_name)
     print("[LLM setup] Ollama installed successfully.")
 
 
@@ -233,6 +232,7 @@ def ollama_is_ready(endpoint):
         response = httpx.get(
             f"{endpoint}/api/tags",
             timeout=5.0,
+            trust_env=False,
         )
         return response.status_code == 200
     except httpx.HTTPError:
@@ -271,16 +271,14 @@ def get_process_command(pid):
 def is_ollama_server_process(pid):
     """Avoid signalling an unrelated process when a PID has been reused."""
     command = get_process_command(pid)
-
     if not command:
         return False
 
     executable = Path(command[0]).name.lower()
-
     return executable == "ollama" and "serve" in command[1:]
 
 
-def stop_managed_ollama(pid_path):
+def stop_managed_ollama(app_name, pid_path):
     """Stop a previously managed Ollama process safely."""
     try:
         pid = int(pid_path.read_text(encoding="utf-8").strip())
@@ -298,9 +296,8 @@ def stop_managed_ollama(pid_path):
         pid_path.unlink(missing_ok=True)
         return
     except PermissionError as exc:
-        raise ProviderSetupError(
-            "Cannot stop the previously managed Ollama process."
-        ) from exc
+        error = f"Cannot stop the previously managed Ollama process. {exc}"
+        enter_error(error, app_name=app_name)
 
     for _ in range(50):
         if not is_ollama_server_process(pid):
@@ -314,9 +311,8 @@ def stop_managed_ollama(pid_path):
         except ProcessLookupError:
             pass
         except PermissionError as exc:
-            raise ProviderSetupError(
-                "Cannot terminate the previous Ollama process."
-            ) from exc
+            error = f"Cannot terminate the previous Ollama process. {exc}"
+            enter_error(error, app_name=app_name)
 
     pid_path.unlink(missing_ok=True)
 
@@ -340,7 +336,7 @@ def stop_system_ollama_service():
         pass
 
 
-def start_ollama_server(endpoint, bind_address):
+def start_ollama_server(app_name, endpoint, bind_address):
     """
     Start an Ollama server using the configured model directory.
     An already responding unmanaged server is rejected because this
@@ -356,23 +352,23 @@ def start_ollama_server(endpoint, bind_address):
     try:
         models_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise ProviderSetupError(
-            "Could not create the configured Ollama model directory."
-        ) from exc
+        error = f"Could not create the configured Ollama model directory. {exc}"
+        enter_error(error, app_name=app_name)
 
     pid_path = get_managed_pid_path()
     log_path = get_managed_log_path()
 
-    stop_managed_ollama(pid_path)
+    stop_managed_ollama(app_name, pid_path)
     stop_system_ollama_service()
 
     if ollama_is_ready(endpoint):
-        raise ProviderSetupError(
+        error = (
             "An unmanaged Ollama server is already responding at "
             "OLLAMA_HOST. Refusing to reuse it because its model "
             "directory cannot be verified. Stop that server or "
             "configure an unused local endpoint."
         )
+        enter_error(error, app_name=app_name)
 
     server_environment = os.environ.copy()
     server_environment["OLLAMA_HOST"] = bind_address
@@ -389,56 +385,71 @@ def start_ollama_server(endpoint, bind_address):
                 start_new_session=True,
             )
     except OSError as exc:
-        raise ProviderSetupError(
-            "Failed to start the Ollama server."
-        ) from exc
+        error = f"Failed to start the Ollama server. {exc}"
+        enter_error(error, app_name=app_name)
 
-    pid_path.write_text(
-        f"{process.pid}\n",
-        encoding="utf-8",
-    )
+    try:
+        pid_path.write_text(
+            f"{process.pid}\n",
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        error = f"Could not save the Ollama process ID. {exc}"
+        enter_error(error, app_name=app_name)
 
     for _ in range(OLLAMA_START_ATTEMPTS):
         if process.poll() is not None:
             pid_path.unlink(missing_ok=True)
-            raise ProviderSetupError(
+            error = (
                 "Ollama exited before becoming ready. "
                 f"Inspect its log at {log_path}."
             )
+            enter_error(error, app_name=app_name)
 
         if ollama_is_ready(endpoint):
             print("[LLM setup] Ollama server is ready.")
             print(f"[LLM setup] Model directory: {models_dir}")
             return
-
         time.sleep(OLLAMA_START_INTERVAL)
 
-    raise ProviderSetupError(
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+    pid_path.unlink(missing_ok=True)
+    error = (
         "Ollama did not become ready within the allowed time. "
         f"Inspect its log at {log_path}."
     )
+    enter_error(error, app_name=app_name)
 
 
-def get_ollama_models(endpoint):
+def get_ollama_models(app_name, endpoint):
     """Return model names reported by the Ollama API."""
     try:
         with httpx.Client(timeout=REQUEST_TIMEOUT) as client:
             data = http_get(
+                app_name,
                 client,
                 f"{endpoint}/api/tags",
                 "Checking available Ollama models",
             )
     except httpx.HTTPError as exc:
-        raise ProviderSetupError(
-            "Could not query available Ollama models."
-        ) from exc
+        error = f"Could not query available Ollama models. {exc}"
+        enter_error(error, app_name=app_name)
 
     models = data.get("models")
-
     if not isinstance(models, list):
-        raise ProviderSetupError(
-            "Ollama returned an unexpected model-list response."
-        )
+        error = "Ollama returned an unexpected model-list response."
+        enter_error(error, app_name=app_name)
 
     return {
         item["name"]
@@ -448,9 +459,9 @@ def get_ollama_models(endpoint):
     }
 
 
-def ensure_ollama_model(endpoint, model):
+def ensure_ollama_model(app_name, endpoint, model):
     """Pull the selected model only when it is not already available."""
-    if model in get_ollama_models(endpoint):
+    if model in get_ollama_models(app_name, endpoint):
         print(f"[LLM setup] Ollama model is available: {model}")
         return
 
@@ -466,52 +477,50 @@ def ensure_ollama_model(endpoint, model):
                 },
             )
     except httpx.HTTPError as exc:
-        raise ProviderSetupError(
-            f"Failed to download Ollama model {model!r}."
-        ) from exc
+        error = f"Failed to download Ollama model {model!r}.  {exc}"
+        enter_error(error, app_name=app_name)
 
     if not 200 <= response.status_code < 300:
-        raise ProviderSetupError(
+        error = (
             f"Ollama could not download model {model!r}; "
             f"HTTP {response.status_code}."
         )
+        enter_error(error, app_name=app_name)
 
-    if model not in get_ollama_models(endpoint):
-        raise ProviderSetupError(
+    if model not in get_ollama_models(app_name, endpoint):
+        error = (
             f"Ollama pull completed, but model {model!r} "
             "was not found in the model list."
         )
-
+        enter_error(error, app_name=app_name)
     print(f"[LLM setup] Ollama model is ready: {model}")
 
 
-def prepare_ollama(model):
+def prepare_ollama(app_name, model):
     """Install Ollama, start its configured server, and ensure the model."""
-    install_ollama_if_needed()
+    install_ollama_if_needed(app_name)
 
-    endpoint, bind_address = normalize_ollama_host()
+    endpoint, bind_address = normalize_ollama_host(app_name)
 
     start_ollama_server(
+        app_name=app_name,
         endpoint=endpoint,
         bind_address=bind_address,
     )
+    ensure_ollama_model(app_name, endpoint, model)
 
-    ensure_ollama_model(endpoint, model)
 
-
-def prepare_openai(model):
+def prepare_openai(app_name, model):
     """Validate OpenAI credentials, connectivity, and model visibility."""
     api_key = get_setting("OPENAI_API_KEY")
-
     if not api_key:
-        raise ProviderSetupError(
-            "OPENAI_API_KEY is required when LLM_PROVIDER=openai."
-        )
+        error = "OPENAI_API_KEY is required when LLM_PROVIDER=openai."
+        enter_error(error, app_name=app_name)
 
     print("[LLM setup] Checking OpenAI API access.")
-
     with httpx.Client(timeout=REQUEST_TIMEOUT) as client:
         data = http_get(
+            app_name,
             client,
             "https://api.openai.com/v1/models",
             "OpenAI API validation",
@@ -521,11 +530,9 @@ def prepare_openai(model):
         )
 
     models = data.get("data")
-
     if not isinstance(models, list):
-        raise ProviderSetupError(
-            "OpenAI returned an unexpected model-list response."
-        )
+        error = "OpenAI returned an unexpected model-list response."
+        enter_error(error, app_name=app_name)
 
     available = {
         item["id"]
@@ -535,28 +542,27 @@ def prepare_openai(model):
     }
 
     if model not in available:
-        raise ProviderSetupError(
+        error = (
             f"OpenAI model {model!r} was not found in the models "
             "returned for this API key. Verify the model name "
             "and account permissions."
         )
+        enter_error(error, app_name=app_name)
 
     print(f"[LLM setup] OpenAI model is visible: {model}")
 
 
-def prepare_google(model):
+def prepare_google(app_name, model):
     """Validate Google Gemini credentials and model visibility."""
     api_key = get_setting("GOOGLE_API_KEY")
-
     if not api_key:
-        raise ProviderSetupError(
-            "GOOGLE_API_KEY is required when LLM_PROVIDER=google."
-        )
+        error = "GOOGLE_API_KEY is required when LLM_PROVIDER=google."
+        enter_error(error, app_name=app_name)
 
     print("[LLM setup] Checking Google Gemini API access.")
-
     with httpx.Client(timeout=REQUEST_TIMEOUT) as client:
         data = http_get(
+            app_name,
             client,
             "https://generativelanguage.googleapis.com/v1beta/models",
             "Google Gemini API validation",
@@ -569,14 +575,11 @@ def prepare_google(model):
         )
 
     models = data.get("models")
-
     if not isinstance(models, list):
-        raise ProviderSetupError(
-            "Google returned an unexpected model-list response."
-        )
+        error = "Google returned an unexpected model-list response."
+        enter_error(error, app_name=app_name)
 
     normalized_model = model.removeprefix("models/")
-
     available = {
         item["name"].removeprefix("models/")
         for item in models
@@ -585,43 +588,28 @@ def prepare_google(model):
     }
 
     if normalized_model not in available:
-        raise ProviderSetupError(
+        error = (
             f"Google model {model!r} was not found in the models "
             "returned by the API. Verify the model name and access."
         )
+        enter_error(error, app_name=app_name)
 
     print(f"[LLM setup] Google Gemini model is visible: {model}")
 
 
 def main():
-    """Resolve and prepare the configured provider."""
-    try:
-        provider = get_provider()
-        model = get_model(provider)
+    """Prepare the selected LLM provider for KUBAPP CI."""
+    app_name = "provider_setup"
+    provider = get_provider(app_name)
+    model = get_model(app_name, provider)
 
-        print(f"[LLM setup] Provider: {provider}")
-        print(f"[LLM setup] Model: {model}")
-
-        if provider == "ollama":
-            prepare_ollama(model)
-        elif provider == "openai":
-            prepare_openai(model)
-        elif provider == "google":
-            prepare_google(model)
-
-        print(f"[LLM setup] Provider {provider!r} is prepared.")
-        return 0
-
-    except ProviderSetupError as exc:
-        print(f"[LLM setup] ERROR: {exc}", file=sys.stderr)
-        return 1
-    except Exception:
-        print(
-            "[LLM setup] ERROR: Unexpected provider setup failure.",
-            file=sys.stderr,
-        )
-        return 1
+    if provider == "ollama":
+        prepare_ollama(app_name, model)
+    elif provider == "openai":
+        prepare_openai(app_name, model)
+    elif provider == "google":
+        prepare_google(app_name, model)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

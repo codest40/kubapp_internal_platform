@@ -18,6 +18,7 @@ from typing import Mapping, Sequence
 
 from podman_execution import PodmanExecution, PodmanExecutionError
 from variables import RUNTIME_DEPENDENCY_CONFIG
+from error_handler import record_pipeline_error
 
 
 _ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -42,6 +43,10 @@ class ComponentEnvironmentError(RuntimeError):
         self.stderr = stderr
 
 
+def enter_error(app_name, stage=None, error=None, returncode=None, stdout="", stderr="",):
+    record_pipeline_error(app_name=app_name, stage=stage, error=error)
+    raise ComponentEnvironmentError(error, returncode=returncode, stdout=stdout, stderr=stderr)
+
 @dataclass(frozen=True)
 class ExecutionPolicy:
     network: str = "disabled"
@@ -53,16 +58,14 @@ class ExecutionPolicy:
     process_limit: int = 64
     timeout_seconds: int = 120
 
-    def validate(self) -> None:
+    def validate(self, app_name: str) -> None:
         if self.network not in {"disabled", "enabled"}:
-            raise ComponentEnvironmentError(
-                f"Unsupported network policy: {self.network!r}"
-            )
+            error = f"Unsupported network policy: {self.network!r}"
+            enter_error(app_name, stage="network_validation", error=error)
 
         if self.filesystem != "restricted":
-            raise ComponentEnvironmentError(
-                f"Unsupported filesystem policy: {self.filesystem!r}"
-            )
+            error = f"Unsupported filesystem policy: {self.filesystem!r}"
+            enter_error(app_name, stage="filesystem_validation", error=error)
 
         for name in (
             "cpu_quota_percent",
@@ -76,10 +79,8 @@ class ExecutionPolicy:
                 or isinstance(value, bool)
                 or value <= 0
             ):
-                raise ComponentEnvironmentError(
-                    f"Execution policy {name} must be a positive integer."
-                )
-
+                error = f"Execution policy {name} must be a positive integer."
+                enter_error(app_name, stage="policy_validation", error=error)
 
 class ComponentEnvironment:
     def __init__(
@@ -94,51 +95,54 @@ class ComponentEnvironment:
         runtime: str | None = None,
     ) -> None:
         if not isinstance(app_name, str) or not app_name.strip():
-            raise ComponentEnvironmentError(
-                "app_name must be a nonempty string."
-            )
+            error = "app_name must be a nonempty string."
+            enter_error(app_name, stage="app_name_validation", error=error)
 
         if not isinstance(component_env, Mapping):
-            raise ComponentEnvironmentError(
-                "component_env must be an explicitly prepared mapping."
-            )
+            error = "component_env must be an explicitly prepared mapping."
+            enter_error(app_name, stage="env_validation", error=error)
 
         if runtime not in RUNTIME_DEPENDENCY_CONFIG:
-            raise ComponentEnvironmentError(
-                f"Unsupported dependency runtime: {runtime!r}"
-            )
+            error = f"Unsupported dependency runtime: {runtime!r}"
+            enter_error(app_name, stage="runtime_validation", error=error)
 
         if (
             not isinstance(execution_image, str)
             or not execution_image.strip()
         ):
-            raise ComponentEnvironmentError(
-                "A nonempty execution_image is required."
-            )
+            error = "A nonempty execution_image is required."
+            enter_error(app_name, stage="image_validation", error=error)
 
         self.runtime = runtime
         self.runtime_dependency_config = RUNTIME_DEPENDENCY_CONFIG[runtime]
         self.execution_image = execution_image
 
         self.app_name = app_name
-        self.component_dir = Path(component_dir).resolve()
+        try:
+            self.component_dir = Path(component_dir).resolve(strict=True)
+        except (OSError, RuntimeError, TypeError) as exc:
+            error = f"Cannot resolve component directory: {exc}"
+            enter_error(app_name, stage="path_validation", error=error)
+
         self.policy = policy or ExecutionPolicy()
-        self.policy.validate()
+        if not isinstance(self.policy, ExecutionPolicy):
+            error = "policy must be an ExecutionPolicy instance."
+            enter_error(self.app_name, stage="policy_validation", error=error)
+        self.policy.validate(self.app_name)
         self.dependency_dir: Path | None = None
 
         if not self.component_dir.is_dir():
-            raise ComponentEnvironmentError(
-                f"[{app_name}] Component directory does not exist."
-            )
+            error = f"[{app_name}] Component directory does not exist."
+            enter_error(app_name, stage="path_validation", error=error)
 
-        self.component_env = self._validate_environment(component_env)
+        self.component_env = self._validate_environment(component_env, app_name)
 
         supplied_paths = (
             [self.component_dir]
             if writable_paths is None
             else writable_paths
         )
-        self.writable_paths = self._validate_writable_paths(supplied_paths)
+        self.writable_paths = self._validate_writable_paths(supplied_paths, self.app_name)
         self.last_execution_mode: str | None = None
 
         if dependency_dir is not None:
@@ -147,6 +151,7 @@ class ComponentEnvironment:
     @staticmethod
     def _validate_environment(
         component_env: Mapping[str, str],
+        app_name: str,
     ) -> dict[str, str]:
         validated: dict[str, str] = {}
 
@@ -155,32 +160,29 @@ class ComponentEnvironment:
                 not isinstance(name, str)
                 or not _ENV_NAME_PATTERN.fullmatch(name)
             ):
-                raise ComponentEnvironmentError(
+                error = (
                     "Component environment contains an invalid variable name."
                 )
+                enter_error(app_name, stage="env_validation", error=error)
 
             if not isinstance(value, str):
-                raise ComponentEnvironmentError(
-                    f"Environment variable {name!r} must have a string value."
-                )
+                error = f"Environment variable {name!r} must have a string value."
+                enter_error(app_name, stage="env_validation", error=error)
 
             if "\x00" in value:
-                raise ComponentEnvironmentError(
-                    f"Environment variable {name!r} contains a NUL byte."
-                )
+                error = f"Environment variable {name!r} contains a NUL byte."
+                enter_error(app_name, stage="env_validation", error=error)
 
             if len(value) > _ENV_VALUE_LIMIT:
-                raise ComponentEnvironmentError(
-                    f"Environment variable {name!r} exceeds the size limit."
-                )
-
+                error = f"Environment variable {name!r} exceeds the size limit."
+                enter_error(app_name, stage="env_validation", error=error)
             validated[name] = value
-
         return validated
 
     def _validate_writable_paths(
         self,
         paths: Sequence[str | Path],
+        app_name: str,
     ) -> list[Path]:
         validated: list[Path] = []
 
@@ -188,26 +190,22 @@ class ComponentEnvironment:
             try:
                 path = Path(supplied_path).resolve(strict=True)
             except (OSError, RuntimeError) as exc:
-                raise ComponentEnvironmentError(
-                    f"Cannot resolve writable path: {supplied_path}"
-                ) from exc
+                error = f"Cannot resolve writable path: {supplied_path}:  {exc}"
+                enter_error(app_name, stage="path_validation", error=error)
 
             if not path.is_dir():
-                raise ComponentEnvironmentError(
-                    f"Writable path must be an existing directory: {path}"
-                )
+                error = f"Writable path must be an existing directory: {path}"
+                enter_error(app_name, stage="path_validation", error=error)
 
             if path == Path("/"):
-                raise ComponentEnvironmentError(
-                    "The filesystem root cannot be writable."
-                )
+                error = "The filesystem root cannot be writable."
+                enter_error(app_name, stage="filesystem_validation", error=error)
 
             validated.append(path)
 
         if self.component_dir not in validated:
-            raise ComponentEnvironmentError(
-                "The component directory must be explicitly writable."
-            )
+            error = "The component directory must be explicitly writable."
+            enter_error(app_name, stage="path_validation", error=error)
 
         return list(dict.fromkeys(validated))
 
@@ -226,53 +224,51 @@ class ComponentEnvironment:
 
         return env
 
-    def _validate_command(self, command: Sequence[str]) -> list[str]:
+    def _validate_command(self, command: Sequence[str], app_name) -> list[str]:
         if isinstance(command, (str, bytes)):
-            raise ComponentEnvironmentError(
-                "Command must be a sequence of arguments, not a string."
-            )
+            error = "Command must be a sequence of arguments, not a string."
+            enter_error(app_name, stage="datatype_validation", error=error)
 
         if not command:
-            raise ComponentEnvironmentError("Command cannot be empty.")
+            error = "Command cannot be empty."
+            enter_error(app_name, stage="value_validation", error=error)
 
         if any(
             not isinstance(part, str) or not part or "\x00" in part
             for part in command
         ):
-            raise ComponentEnvironmentError(
-                "Command arguments must be nonempty strings without NUL bytes."
-            )
+            error = "Command arguments must be nonempty strings without NUL bytes."
+            enter_error(app_name, stage="value_validation", error=error)
 
         return list(command)
 
     def _resolve_working_directory(
         self,
         cwd: str | Path | None,
+        app_name: str,
     ) -> Path:
         try:
             working_dir = Path(
                 cwd if cwd is not None else self.component_dir
             ).resolve(strict=True)
         except (OSError, RuntimeError) as exc:
-            raise ComponentEnvironmentError(
-                "Cannot resolve the command working directory."
-            ) from exc
+            error = f"Cannot resolve the command working directory. {exc}"
+            enter_error(app_name, stage="path_validation", error=error)
 
         if not working_dir.is_dir():
-            raise ComponentEnvironmentError(
-                f"Command working directory is not a directory: {working_dir}"
-            )
+            error = f"Command working directory is not a directory: {working_dir}"
+            enter_error(app_name, stage="path_validation", error=error)
 
         try:
             working_dir.relative_to(self.component_dir)
         except ValueError as exc:
-            raise ComponentEnvironmentError(
-                "Command working directory must remain inside the component."
-            ) from exc
-
+            error = (
+            f"Command working directory must remain inside the component. {exc}"
+            )
+            enter_error(app_name, stage="path_validation", error=error)
         return working_dir
 
-    def _resolve_timeout(self, timeout_seconds: int | None) -> int:
+    def _resolve_timeout(self, timeout_seconds: int | None, app_name: str) -> int:
         timeout = (
             self.policy.timeout_seconds
             if timeout_seconds is None
@@ -284,9 +280,8 @@ class ComponentEnvironment:
             or isinstance(timeout, bool)
             or timeout <= 0
         ):
-            raise ComponentEnvironmentError(
-                "timeout_seconds must be a positive integer."
-            )
+            error = "timeout_seconds must be a positive integer."
+            enter_error(app_name, stage="datatype_validation", error=error)
 
         return timeout
 
@@ -303,7 +298,6 @@ class ComponentEnvironment:
     def _limited_output(value: str) -> str:
         if len(value) <= _ERROR_OUTPUT_LIMIT:
             return value
-
         return value[:_ERROR_OUTPUT_LIMIT] + "\n[output truncated]"
 
     def set_dependency_environment(
@@ -315,39 +309,39 @@ class ComponentEnvironment:
         try:
             path = Path(dependency_dir).resolve(strict=True)
         except (OSError, RuntimeError) as exc:
-            raise ComponentEnvironmentError(
-                "Dependency environment must be an accessible directory."
-            ) from exc
+            error = f"Dependency environment must be an accessible directory. {exc}"
+            enter_error(self.app_name, stage="dependency_validation", error=error)
 
         if not path.is_dir():
-            raise ComponentEnvironmentError(
-                "Dependency environment must be an existing directory."
-            )
+            error = "Dependency environment must be an existing directory."
+            enter_error(self.app_name, stage="dependency_validation", error=error)
 
         config = self.runtime_dependency_config
         if not isinstance(config, dict):
-            raise ComponentEnvironmentError(
+            error = (
                 f"Incomplete dependency configuration for runtime: "
                 f"{self.runtime!r}"
             )
+            enter_error(self.app_name, stage="datatype_validation", error=error)
 
         runtime_dir = path / config["dependency_path"]
         if not runtime_dir.is_dir():
-            raise ComponentEnvironmentError(
+            error = (
                 "Prepared dependency environment is missing its runtime "
                 f"directory: {config['dependency_path']}"
             )
+            enter_error(self.app_name, stage="dependency_validation", error=error)
 
         required_path = path / config["required_path"]
         if not (
             required_path.is_file()
             or required_path.is_symlink()
         ):
-            raise ComponentEnvironmentError(
+            error = (
                 "Prepared dependency environment is missing its required "
                 f"runtime file: {config['required_path']}"
             )
-
+            enter_error(self.app_name, stage="dependency_validation", error=error)
         self.dependency_dir = path
 
     def run(
@@ -357,24 +351,23 @@ class ComponentEnvironment:
         label: str | None = None,
         timeout_seconds: int | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        command_args = self._validate_command(command)
-        working_dir = self._resolve_working_directory(cwd)
-        timeout = self._resolve_timeout(timeout_seconds)
+        command_args = self._validate_command(command, self.app_name)
+        working_dir = self._resolve_working_directory(cwd, self.app_name)
+        timeout = self._resolve_timeout(timeout_seconds, self.app_name)
         command_label = label or "Component command"
         start_time = time.monotonic()
 
         if not isinstance(self.execution_image, str) or not self.execution_image:
-            raise ComponentEnvironmentError(
-                f"[{self.app_name}] No execution image has been configured."
-            )
+            error = f"[{self.app_name}] No execution image has been configured."
+            enter_error(self.app_name, stage="image_validation", error=error)
 
         if self.policy.network == "disabled":
             self._report_degraded_execution(
                 "Disabled network policy is implemented by this backend."
             )
-
         try:
             backend = PodmanExecution(
+                app_name=self.app_name,
                 image=self.execution_image,
                 component_dir=self.component_dir,
                 component_env=self.component_env,
@@ -398,10 +391,9 @@ class ComponentEnvironment:
 
         except PodmanExecutionError as exc:
             self.last_execution_mode = "podman_failed"
-            raise ComponentEnvironmentError(
-                f"[{self.app_name}] Unable to execute {command_label} "
-                f"through Podman: {exc}"
-            ) from exc
+            error = (f"[{self.app_name}] Unable to execute {command_label} "
+                f"Error Reraised.")
+            enter_error(self.app_name, stage="podman_execution", error=error)
 
         elapsed = time.monotonic() - start_time
 
@@ -420,11 +412,9 @@ class ComponentEnvironment:
             if stderr:
                 summary += "\nstderr:\n" + self._limited_output(stderr)
 
-            raise ComponentEnvironmentError(
-                summary,
-                returncode=result.returncode,
-                stdout=stdout,
-                stderr=stderr,
+            enter_error(
+              self.app_name, stage="command_execution", error=summary,
+              returncode=result.returncode, stdout=stdout, stderr=stderr,
             )
 
         return result

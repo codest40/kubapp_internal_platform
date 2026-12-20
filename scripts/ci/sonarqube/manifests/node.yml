@@ -1,0 +1,22 @@
+sonarqube:
+  enabled: true
+
+  quality_profile:
+    name: KUBAPP Node Baseline
+    language: js
+    rules:
+      - javascript:S2068
+      - javascript:S5332
+      - javascript:S4423
+      - javascript:S125
+
+  quality_gate:
+    name: KUBAPP Quality Gate
+    conditions:
+      overall:
+        bugs: 0
+        vulnerabilities: 0
+        security_rating: A
+      new_code:
+        security_hotspots_reviewed: 100
+        security_rating: A

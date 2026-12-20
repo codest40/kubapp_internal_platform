@@ -12,26 +12,27 @@ import tempfile
 import textwrap
 from pathlib import Path
 from variables import RUNTIME_DEPENDENCY_CONFIG
-
+from error_handler import record_pipeline_error
 
 class NodeStagingError(RuntimeError):
     """Raised when Node.js dependency preparation fails."""
-
 
 _CONTAINER_COMPONENT = "/workspace"
 _CONTAINER_DEPENDENCIES = "/opt/kubapp-dependencies"
 _CONTAINER_BUILD = "/tmp/kubapp-node-build"
 
 
-def _get_node_dependency_config() -> dict[str, str]:
+def enter_error(app_name, stage, error):
+    record_pipeline_error(app_name=app_name, stage=stage, error=error)
+    raise NodeStagingError(error)
+
+def _get_node_dependency_config(app_name: str) -> dict[str, str]:
     """Return and validate the configured Node.js dependency paths."""
 
     config = RUNTIME_DEPENDENCY_CONFIG.get("node")
-
     if not isinstance(config, dict):
-        raise NodeStagingError(
-            "RUNTIME_DEPENDENCY_CONFIG has no valid Node.js configuration."
-        )
+        error = ("RUNTIME_DEPENDENCY_CONFIG has no valid Node.js configuration.")
+        enter_error(app_name, stage="config_validation", error=error)
 
     required_keys = (
         "dependency_path",
@@ -40,45 +41,39 @@ def _get_node_dependency_config() -> dict[str, str]:
     )
 
     validated: dict[str, str] = {}
-
     for key in required_keys:
         value = config.get(key)
-
         if not isinstance(value, str) or not value.strip():
-            raise NodeStagingError(
-                f"Invalid Node.js dependency configuration: {key}."
-            )
+            error = (f"Invalid Node.js dependency configuration: {key}.")
+            enter_error(app_name, stage="config_validation", error=error)
 
         relative_path = Path(value)
-
         if relative_path.is_absolute() or ".." in relative_path.parts:
-            raise NodeStagingError(
+            error = (
                 f"Node.js configuration {key!r} must be a safe relative path."
             )
-
+            enter_error(app_name, stage="config_validation", error=error)
         validated[key] = value
-
     return validated
 
 
-def _podman_path() -> str:
+def _podman_path(app_name) -> str:
     """Resolve Podman from supported absolute paths."""
-
-    for candidate in ("/usr/local/bin/podman", "/usr/bin/podman"):
-        path = Path(candidate)
-
-        if path.is_file() and path.stat().st_mode & 0o111:
-            return str(path)
-
-    raise NodeStagingError(
-        "Podman executable was not found in the supported paths."
-    )
+    try:
+        for candidate in ("/usr/local/bin/podman", "/usr/bin/podman"):
+            path = Path(candidate)
+            if path.is_file() and path.stat().st_mode & 0o111:
+                return str(path)
+    except OSError as exc:
+        error = ("Podman executable was not found in the supported paths. {exc}")
+        enter_error(app_name, stage="Podman_executable_validation", error=error)
 
 
 def _run_podman(
     command: list[str],
     *,
     label: str,
+    app_name: str,
 ) -> subprocess.CompletedProcess[str]:
     """Run a Podman operation and retain useful failure output."""
 
@@ -91,9 +86,8 @@ def _run_podman(
             stderr=subprocess.PIPE,
         )
     except OSError as exc:
-        raise NodeStagingError(
-            f"{label}: could not execute Podman: {exc}"
-        ) from exc
+        error = f"OSError Exception: {exc}"
+        enter_error(app_name, stage="run_podman_operation", error=error)
 
     if result.returncode != 0:
         details = "\n".join(
@@ -101,11 +95,11 @@ def _run_podman(
             for part in (result.stdout, result.stderr)
             if part
         ).strip()
-
-        raise NodeStagingError(
+        error = (
             f"{label} failed with exit code {result.returncode}."
             + (f"\n{details}" if details else "")
         )
+        enter_error(app_name, stage="run_podman_operation", error=error)
 
     if result.stdout:
         print(result.stdout, end="")
@@ -116,7 +110,7 @@ def _run_podman(
     return result
 
 
-def _ensure_image_available(podman: str, image: str) -> None:
+def _ensure_image_available(podman: str, image: str, app_name: str) -> None:
     """Ensure the configured Node.js execution image is available."""
 
     try:
@@ -127,9 +121,8 @@ def _ensure_image_available(podman: str, image: str) -> None:
             stderr=subprocess.DEVNULL,
         )
     except OSError as exc:
-        raise NodeStagingError(
-            f"Could not check Node.js execution image {image!r}: {exc}"
-        ) from exc
+        error = f"OSError Exception: {exc}"
+        enter_error(app_name, stage="run_podman_operation", error=error)
 
     if result.returncode == 0:
         return
@@ -137,6 +130,7 @@ def _ensure_image_available(podman: str, image: str) -> None:
     _run_podman(
         [podman, "pull", image],
         label=f"Pulling Node.js execution image {image}",
+        app_name=app_name,
     )
 
 
@@ -144,21 +138,21 @@ def _publish_sbom(sbom_path: Path, app_name: str) -> Path:
     """Validate and atomically publish the generated SBOM."""
 
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", app_name):
-        raise NodeStagingError(
+        error = (
             f"Invalid application name for SBOM publication: {app_name!r}"
         )
+        enter_error(app_name, stage="sbom_operation", error=error)
 
     try:
         sbom = json.loads(sbom_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise NodeStagingError(
-            f"Cannot read generated SBOM {sbom_path}: {exc}"
-        ) from exc
+        error = (f"OSError, json.JSONDecodeError: Cannot read generated SBOM "
+           f"file {sbom_path}. {exc}")
+        enter_error(app_name, stage="load_sbom_operation", error=error)
 
     if not isinstance(sbom, dict):
-        raise NodeStagingError(
-            "Generated SBOM must be a JSON object."
-        )
+        error = ("Generated SBOM must be a JSON object.")
+        enter_error(app_name, stage="sbom_operation", error=error)
 
     app_section = sbom.get("app_section")
     kubapp_data = sbom.get("kubapp_data")
@@ -170,47 +164,40 @@ def _publish_sbom(sbom_path: Path, app_name: str) -> Path:
     )
 
     if not isinstance(app_section, dict):
-        raise NodeStagingError(
-            "SBOM is missing app_section."
-        )
-
+        error = ("SBOM is missing app_section.")
+        enter_error(app_name, stage="sbom_operation", error=error)
     if app_section.get("app_name") != app_name:
-        raise NodeStagingError(
+        error = (
             f"SBOM application mismatch: expected {app_name!r}, "
             f"got {app_section.get('app_name')!r}."
         )
+        enter_error(app_name, stage="app_name_validation", error=error)
 
     if app_section.get("runtime") != "node":
-        raise NodeStagingError(
-            "SBOM runtime must be 'node'."
-        )
+        error = ("SBOM runtime must be 'node'.")
+        enter_error(app_name, stage="runtime_validation", error=error)
 
     if not isinstance(app_section.get("packages"), dict):
-        raise NodeStagingError(
-            "SBOM app_section.packages must be an object."
-        )
+        error = ("SBOM app_section.packages must be an object.")
+        enter_error(app_name, stage="package_validation", error=error)
 
     if not app_section["packages"]:
-        raise NodeStagingError(
-            "SBOM application package inventory must not be empty."
-        )
+        error = ("SBOM application package inventory must not be empty.")
+        enter_error(app_name, stage="package_validation", error=error)
 
     if not isinstance(kubapp_section, dict):
-        raise NodeStagingError(
-            "SBOM is missing kubapp_data.section."
-        )
+        error = ("SBOM is missing kubapp_data.section")
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     tools = kubapp_section.get("tools")
 
     if not isinstance(tools, dict) or not tools.get("npm-audit"):
-        raise NodeStagingError(
-            "SBOM is missing npm-audit tool metadata."
-        )
+        error = ("SBOM is missing npm-audit tool metadata.")
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     if not isinstance(kubapp_section.get("packages"), dict):
-        raise NodeStagingError(
-            "SBOM kubapp_data.section.packages must be an object."
-        )
+        error = ("SBOM kubapp_data.section.packages must be an object.")
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     repo_root = Path(__file__).resolve().parents[2]
     sbom_dir = repo_root / "gitops" / "state" / "sbom"
@@ -218,7 +205,6 @@ def _publish_sbom(sbom_path: Path, app_name: str) -> Path:
 
     try:
         sbom_dir.mkdir(parents=True, exist_ok=True)
-
         fd, temp_name = tempfile.mkstemp(
             prefix=f".{app_name}.",
             suffix=".tmp",
@@ -226,26 +212,22 @@ def _publish_sbom(sbom_path: Path, app_name: str) -> Path:
         )
 
         temp_path = Path(temp_name)
-
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(sbom, handle, indent=2, sort_keys=True)
                 handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
-
             os.replace(temp_path, target)
 
         finally:
             temp_path.unlink(missing_ok=True)
 
     except OSError as exc:
-        raise NodeStagingError(
-            f"Failed to publish SBOM for {app_name}: {exc}"
-        ) from exc
+        error = f"OSError: Failed to publish SBOM. {exc}"
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     print(f"[node_mgt] Published SBOM: {target}")
-
     return target
 
 
@@ -460,7 +442,6 @@ def _build_install_script(app_name: str) -> str:
         ),
         f"node -e {shlex.quote(sbom_script)}",
     ]
-
     return " && ".join(commands)
 
 
@@ -474,7 +455,6 @@ def stage_node_dependency(
     staging_root: str | Path | None = None,
 ) -> Path:
     """Install, audit, and stage npm dependencies inside Podman.
-
     The component is mounted read-only into the preparation container.
     Installation occurs in a temporary copy of the component. The
     resulting dependency directory is stored separately for subsequent
@@ -482,52 +462,38 @@ def stage_node_dependency(
     """
 
     if not isinstance(app_name, str) or not app_name.strip():
-        raise NodeStagingError(
-            "app_name must be a nonempty string."
-        )
+        error = f"app_name must be a nonempty string."
+        enter_error(app_name, stage="app_name_validation", error=error)
 
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", app_name):
-        raise NodeStagingError(
-            f"Invalid application name: {app_name!r}"
-        )
+        error = f"Invalid application name: {app_name!r}"
+        enter_error(app_name, stage="app_name_validation", error=error)
 
     if not isinstance(execution_image, str) or not execution_image.strip():
-        raise NodeStagingError(
-            "execution_image must be a nonempty string."
-        )
+        error = "execution_image must be a nonempty string."
+        enter_error(app_name, stage="image_validation", error=error)
 
-    config = _get_node_dependency_config()
-
+    config = _get_node_dependency_config(app_name)
     try:
         component_path = Path(component_dir).resolve(strict=True)
         manifest_path = Path(manifest).resolve(strict=True)
         lockfile_path = Path(lockfile).resolve(strict=True)
 
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
-        raise NodeStagingError(
-            f"Cannot resolve component, manifest, or lockfile: {exc}"
-        ) from exc
+        error = f"Cannot resolve component, manifest, or lockfile: {exc}"
+        enter_error(app_name, stage="path_validation", error=error)
 
     if not component_path.is_dir():
-        raise NodeStagingError(
-            f"Component directory is not a directory: {component_path}"
-        )
+        error = f"Component directory is not a directory: {component_path}"
+        enter_error(app_name, stage="path_validation", error=error)
 
-    if (
-        not manifest_path.is_file()
-        or manifest_path.name != "package.json"
-    ):
-        raise NodeStagingError(
-            "Node.js dependency staging requires package.json."
-        )
+    if (not manifest_path.is_file() or manifest_path.name != "package.json"):
+        error = "Node.js dependency staging requires package.json."
+        enter_error(app_name, stage="path_validation", error=error)
 
-    if (
-        not lockfile_path.is_file()
-        or lockfile_path.name != "package-lock.json"
-    ):
-        raise NodeStagingError(
-            "Node.js dependency staging requires package-lock.json."
-        )
+    if (not lockfile_path.is_file() or lockfile_path.name != "package-lock.json"):
+        error = "Node.js dependency staging requires package-lock.json."
+        enter_error(app_name, stage="lockfile_validation", error=error)
 
     for path, description in (
         (manifest_path, "package.json"),
@@ -537,9 +503,8 @@ def stage_node_dependency(
             path.relative_to(component_path)
 
         except ValueError as exc:
-            raise NodeStagingError(
-                f"{description} must be inside the component directory."
-            ) from exc
+            error = f"{description} must be inside the component directory."
+            enter_error(app_name, stage="path_validation", error=error)
 
     try:
         package_data = json.loads(
@@ -551,53 +516,42 @@ def stage_node_dependency(
         )
 
     except (OSError, json.JSONDecodeError) as exc:
-        raise NodeStagingError(
-            f"Cannot read npm manifest or lockfile: {exc}"
-        ) from exc
+        error =  f"OSError, json.JSONDecodeError. Cannot read npm manifest or lockfile: {exc}"
+        enter_error(app_name, stage="app_name_validation", error=error)
 
     if not isinstance(package_data, dict):
-        raise NodeStagingError(
-            "package.json must contain a JSON object."
-        )
+        error = "package.json must contain a JSON object."
+        enter_error(app_name, stage="package_validation", error=error)
 
     if not isinstance(lock_data, dict):
-        raise NodeStagingError(
-            "package-lock.json must contain a JSON object."
-        )
+        error = "package-lock.json must contain a JSON object."
+        enter_error(app_name, stage="lock_file_validation", error=error)
 
     package_name = package_data.get("name")
-
     if not isinstance(package_name, str) or not package_name.strip():
-        raise NodeStagingError(
-            "package.json must declare a nonempty package name."
-        )
+        error = "package.json must declare a nonempty package name."
+        enter_error(app_name, stage="package_validation", error=error)
 
     lock_name = lock_data.get("name")
-
     if lock_name is not None and lock_name != package_name:
-        raise NodeStagingError(
-            "package.json and package-lock.json have different package names."
-        )
+        error = "package.json and package-lock.json have different package names."
+        enter_error(app_name, stage="package_validation", error=error)
 
     lockfile_version = lock_data.get("lockfileVersion")
-
     if (
         not isinstance(lockfile_version, int)
         or isinstance(lockfile_version, bool)
     ):
-        raise NodeStagingError(
-            "package-lock.json must declare a valid lockfileVersion."
-        )
+        error = "package-lock.json must declare a valid lockfileVersion."
+        enter_error(app_name, stage="package_validation", error=error)
 
     if staging_root is None:
         root = Path(tempfile.gettempdir()) / "kubapp-ci-dependencies"
-
     else:
         root = Path(staging_root).resolve()
 
     try:
         root.mkdir(parents=True, exist_ok=True)
-
         staging_dir = Path(
             tempfile.mkdtemp(
                 prefix="node-",
@@ -606,20 +560,16 @@ def stage_node_dependency(
         ).resolve()
 
     except OSError as exc:
-        raise NodeStagingError(
-            f"Cannot create Node.js staging directory: {exc}"
-        ) from exc
+        error =  f"Cannot create Node.js staging directory: {exc}"
+        enter_error(app_name, stage="staging_validation", error=error)
 
     try:
-        podman = _podman_path()
-
+        podman = _podman_path(app_name)
         _ensure_image_available(
-            podman,
-            execution_image,
+            podman, execution_image, app_name,
         )
 
         install_script = _build_install_script(app_name)
-
         command = [
             podman,
             "run",
@@ -662,37 +612,40 @@ def stage_node_dependency(
                 "Preparing and auditing npm dependencies for "
                 f"{component_path.name}"
             ),
+            app_name=app_name,
         )
 
         sbom_path = staging_dir / "sbom.json"
 
         if not sbom_path.is_file():
-            raise NodeStagingError(
-                "Node.js dependency preparation did not produce an SBOM: "
-                f"{sbom_path}"
-            )
+            error = ("Node.js dependency preparation did not produce an SBOM: "
+                f"{sbom_path}")
+            enter_error(app_name, stage="sbom_validation", error=error)
 
         dependency_dir = staging_dir / config["dependency_path"]
         executable_dir = staging_dir / config["executable_path"]
         required_path = staging_dir / config["required_path"]
 
         if not dependency_dir.is_dir():
-            raise NodeStagingError(
+            error = (
                 "Staged Node.js dependency directory is missing: "
                 f"{dependency_dir}"
             )
+            enter_error(app_name, stage="app_name_validation", error=error)
 
         if not executable_dir.is_dir():
-            raise NodeStagingError(
+            error = (
                 "Staged Node.js executable directory is missing: "
                 f"{executable_dir}"
             )
+            enter_error(app_name, stage="dependency_validation", error=error)
 
         if not required_path.is_file():
-            raise NodeStagingError(
+            error = (
                 "Staged Node.js dependency environment is missing its "
                 f"configured required file: {required_path}"
             )
+            enter_error(app_name, stage="dependency_validation", error=error)
 
         metadata = [
             f"execution_image={execution_image}",
@@ -709,11 +662,9 @@ def stage_node_dependency(
                 "\n".join(metadata) + "\n",
                 encoding="utf-8",
             )
-
         except OSError as exc:
-            raise NodeStagingError(
-                f"Failed to write staging metadata: {exc}"
-            ) from exc
+            error = f"Failed to write staging metadata: {exc}"
+            enter_error(app_name, stage="staging_validation", error=error)
 
         _publish_sbom(
             sbom_path,
@@ -724,7 +675,6 @@ def stage_node_dependency(
             "[node_mgt] Prepared and audited npm dependencies at "
             f"{staging_dir}"
         )
-
         return staging_dir
 
     except Exception:

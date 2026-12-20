@@ -22,8 +22,8 @@ module "network" {
   private_azs  = local.private_azs
   public_azs   = local.public_azs
 
-  public_subnets     = local.public_subnets
-  private_subnets    = local.private_subnets
+  public_subnets  = local.public_subnets
+  private_subnets = local.private_subnets
 
   workload_private_subnet_list  = local.workload_private_subnet_list
   rds_proxy_private_subnet_list = local.rds_proxy_private_subnet_list

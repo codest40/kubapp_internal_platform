@@ -13,6 +13,9 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+CI_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(CI_DIR))
+from error_handler import record_pipeline_error
 
 AI_DIR = Path(__file__).resolve().parent
 SERVER_PATH = AI_DIR / "server.py"
@@ -34,34 +37,40 @@ class AIClientError(RuntimeError):
     """Raised when an MCP assessment request fails."""
 
 
+def enter_error(app_name="general_report", error=None, stage="unknown"):
+    record_pipeline_error(app_name=app_name, stage=stage, error=error)
+    raise AIClientError(error)
+
 def validate_request(request):
     """Validate the request envelope before sending it to MCP."""
     if not isinstance(request, dict):
-        raise TypeError("Assessment request must be a dictionary.")
+        error = ("Assessment request must be a dictionary.")
+        enter_error(error=error, stage="request_validation")
 
-    context = request.get("context")
     rules = request.get("rules")
+    context = request.get("context")
+    app_name = context.get("app_name")
 
     if not isinstance(context, dict) or not context:
-        raise ValueError(
-            "Assessment request must contain a non-empty context."
-        )
+        error = ("Assessment request must contain a non-empty context.")
+        enter_error(error=error, stage="context_validation")
+
+    if not isinstance(app_name, str) or not app_name:
+        error = ("Assessment request must contain a non-empty app_name.")
+        enter_error(error=error, stage="app_name_validation")
 
     if not isinstance(rules, dict) or not rules:
-        raise ValueError(
-            "Assessment request must contain a non-empty ruleset."
-        )
+        error = "Assessment request must contain a non-empty ruleset."
+        enter_error(app_name=app_name, error=error, stage="rules_validation")
 
     artifact_type = context.get("artifact_type")
     if not isinstance(artifact_type, str) or not artifact_type.strip():
-        raise ValueError(
-            "Assessment context must specify an artifact_type."
-        )
+        error = "Assessment context must specify an artifact_type."
+        enter_error(app_name=app_name, error=error, stage="artifact_validation")
 
     if rules.get("artifact_type") != artifact_type:
-        raise ValueError(
-            "Assessment context and ruleset artifact types do not match."
-        )
+        error = "Assessment context and ruleset artifact types do not match."
+        enter_error(app_name=app_name, error=error, stage="artifact_validation")
 
     return {
         "context": context,
@@ -69,12 +78,11 @@ def validate_request(request):
     }
 
 
-def validate_result(result):
+def validate_result(result, app_name):
     """Validate and preserve the complete assessment response."""
     if not isinstance(result, dict):
-        raise AIClientError(
-            "Invalid assessment response: expected a dictionary."
-        )
+        error = "Invalid assessment response: expected a dictionary."
+        enter_error(app_name=app_name, error=error, stage="result_validation")
 
     decision = result.get("decision")
     reason = result.get("reason")
@@ -82,14 +90,12 @@ def validate_result(result):
     recommendations = result.get("recommendations")
 
     if type(decision) is not int or decision not in (0, 1):
-        raise AIClientError(
-            "Invalid assessment response: decision must be 0 or 1."
-        )
+        error = "Invalid assessment response: decision must be 0 or 1."
+        enter_error(app_name=app_name, error=error, stage="decision_validation")
 
     if not isinstance(reason, str) or not reason.strip():
-        raise AIClientError(
-            "Invalid assessment response: reason is required."
-        )
+        error = "Invalid assessment response: reason is required."
+        enter_error(app_name=app_name, error=error, stage="reason_validation")
 
     if (
         not isinstance(evidence, list)
@@ -98,23 +104,26 @@ def validate_result(result):
             for item in evidence
         )
     ):
-        raise AIClientError(
+        error = (
             "Invalid assessment response: evidence must be "
             "a list of non-empty strings."
         )
+        enter_error(app_name=app_name, error=error, stage="evidence_validation")
 
     if not isinstance(recommendations, list):
-        raise AIClientError(
+        error = (
             "Invalid assessment response: recommendations must "
             "be a list."
         )
+        enter_error(app_name=app_name, error=error, stage="recommendations_validation")
 
     for index, recommendation in enumerate(recommendations):
         if not isinstance(recommendation, dict):
-            raise AIClientError(
+            error = (
                 "Invalid assessment response: recommendation "
                 f"{index} must be a dictionary."
             )
+            enter_error(app_name=app_name, error=error, stage="recommendations_validation")
 
         priority = recommendation.get("priority")
         action = recommendation.get("action")
@@ -122,22 +131,25 @@ def validate_result(result):
 
         if ( not isinstance(priority, str) or
              priority not in RECOMMENDATION_PRIORITIES ):
-            raise AIClientError(
+            error = (
                 "Invalid assessment response: recommendation "
                 f"{index} has an invalid priority."
             )
+            enter_error(app_name=app_name, error=error, stage="recommendations_validation")
 
         if not isinstance(action, str) or not action.strip():
-            raise AIClientError(
+            error = (
                 "Invalid assessment response: recommendation "
                 f"{index} requires a non-empty action."
             )
+            enter_error(app_name=app_name, error=error, stage="actions_validation")
 
         if not isinstance(rationale, str) or not rationale.strip():
-            raise AIClientError(
+            error = (
                 "Invalid assessment response: recommendation "
                 f"{index} requires a non-empty rationale."
             )
+            enter_error(app_name=app_name, error=error, stage="rationale_validation")
 
     return {
         "decision": decision,
@@ -147,7 +159,7 @@ def validate_result(result):
     }
 
 
-def parse_tool_result(tool_result):
+def parse_tool_result(tool_result, app_name):
     """Extract and decode the assessment returned by the MCP tool."""
     if getattr(tool_result, "isError", False):
         error_messages = [
@@ -164,10 +176,11 @@ def parse_tool_result(tool_result):
             else "No error details were provided."
         )
 
-        raise AIClientError(
+        error = (
             f"The MCP assessment server reported a tool execution "
             f"error: {detail}"
         )
+        enter_error(app_name=app_name, error=error, stage="mcp_assessment")
 
     structured_content = getattr(
         tool_result,
@@ -176,7 +189,7 @@ def parse_tool_result(tool_result):
     )
 
     if isinstance(structured_content, dict):
-        return validate_result(structured_content)
+        return validate_result(structured_content, app_name)
 
     text_items = [
         item.text
@@ -186,32 +199,32 @@ def parse_tool_result(tool_result):
     ]
 
     if not text_items:
-        raise AIClientError(
-            "The MCP assessment server returned no readable result."
-        )
+        error = ("The MCP assessment server returned no readable result.")
+        enter_error(app_name=app_name, error=error, stage="mcp_assessment")
 
     if len(text_items) != 1:
-        raise AIClientError(
+        error = (
             "The MCP assessment server returned an unexpected "
             "number of text results."
         )
+        enter_error(app_name=app_name, error=error, stage="mcp_assessment")
 
     try:
         result = json.loads(text_items[0])
     except json.JSONDecodeError as exc:
-        raise AIClientError(
-            "The MCP assessment server returned invalid JSON."
-        ) from exc
-
-    return validate_result(result)
+        error = (f"The MCP assessment server returned invalid JSON. {exc}")
+        enter_error(app_name=app_name, error=error, stage="mcp_assessment")
+    return validate_result(result, app_name)
 
 
 async def _mcp_entry(request):
     """Submit an assessment request through the MCP stdio transport."""
+
+    context = request.get("context")
+    app_name = context.get("app_name")
     if not SERVER_PATH.is_file():
-        raise AIClientError(
-            f"Assessment server was not found: {SERVER_PATH}"
-        )
+        error = (f"Assessment server was not found: {SERVER_PATH}")
+        enter_error(app_name=app_name, error=error, stage="mcp_assessment")
 
     # Explicitly forward only the configuration required by the provider.
     provider_env = {
@@ -219,6 +232,10 @@ async def _mcp_entry(request):
         for name in PROVIDER_ENV_VARS
         if name in os.environ
     }
+
+    error_file = os.environ.get("KUBAPP_CI_ERROR_FILE")
+    if error_file:
+        provider_env["KUBAPP_CI_ERROR_FILE"] = error_file
 
     print(
         "[AI CLIENT DEBUG] Provider configuration:",
@@ -245,8 +262,6 @@ async def _mcp_entry(request):
         cwd=str(AI_DIR.parent.parent),
         env=provider_env,
     )
-    context = request.get("context")
-    app_name = context.get("app_name")
 
     async with stdio_client(server_parameters) as (
         read_stream,
@@ -290,10 +305,11 @@ async def _mcp_entry(request):
             )
 
             if tool is None:
-                raise AIClientError(
+                error = (
                     "The MCP assessment server does not expose the "
                     f"required tool {ASSESSMENT_TOOL!r}."
                 )
+                enter_error(app_name=app_name, error=error, stage="mcp_assessment")
 
             print(
                 f"[AI CLIENT] Assessment request started for {app_name}",
@@ -312,7 +328,7 @@ async def _mcp_entry(request):
                 file=sys.stderr,
                 flush=True,
             )
-            return parse_tool_result(tool_result)
+            return parse_tool_result(tool_result, app_name)
 
 
 def mcp_entry(request):
@@ -322,25 +338,24 @@ def mcp_entry(request):
     This function handles MCP transport and response validation only.
     """
     validated_request = validate_request(request)
-
+    context = request.get("context")
+    app_name = context.get("app_name")
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         pass
     else:
-        raise AIClientError(
+        error = (
             "mcp_entry() requires a synchronous execution context; "
             "it cannot run inside an active asyncio event loop."
         )
+        enter_error(app_name=app_name, error=error, stage="mcp_execution")
 
     try:
         return asyncio.run(_mcp_entry(validated_request))
-    except AIClientError:
-        raise
     except asyncio.TimeoutError as exc:
-        raise AIClientError(
-            "The MCP assessment request exceeded its time limit."
-        ) from exc
+        error = (f"The MCP assessment request exceeded its time limit. {exc}")
+        enter_error(app_name=app_name, error=error, stage="mcp_assessment")
     except Exception as exc:
         print(
             "[AI CLIENT ERROR] Full exception traceback:",
@@ -348,14 +363,14 @@ def mcp_entry(request):
             flush=True,
         )
         import traceback
-
         traceback.print_exception(
             type(exc),
             exc,
             exc.__traceback__,
             file=sys.stderr,
         )
-        raise AIClientError(
+        error = (
             "MCP assessment communication failed. "
-            "The artifact must not proceed."
-        ) from exc
+            f"The artifact must not proceed.  {exc}"
+        )
+        enter_error(app_name=app_name, error=error, stage="mcp_assessment")

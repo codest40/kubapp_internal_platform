@@ -134,25 +134,25 @@ locals {
   sys_monitor_account_user = split("/", local.admin_sys_monitor_arn)[1]
 
   # Network
-  vpc_cidr           = "10.0.0.0/16"
-  public_subnets     = ["10.0.1.0/24", "10.0.2.0/24"]
-  private_subnets    = {
-    subnet-a = { 
-      cidr  = "10.0.11.0/24"
-      az    = "us-east-1a"
+  vpc_cidr       = "10.0.0.0/16"
+  public_subnets = ["10.0.1.0/24", "10.0.2.0/24"]
+  private_subnets = {
+    subnet-a = {
+      cidr = "10.0.11.0/24"
+      az   = "us-east-1a"
     }
-    subnet-b = {  
-      cidr  = "10.0.12.0/24"
-      az    = "us-east-1b"
+    subnet-b = {
+      cidr = "10.0.12.0/24"
+      az   = "us-east-1b"
     }
-    subnet-c = {  
-      cidr  = "10.0.13.0/24"
-      az    = "us-east-1a"
+    subnet-c = {
+      cidr = "10.0.13.0/24"
+      az   = "us-east-1a"
     }
   }
 
-  public_azs   = ["us-east-1a", "us-east-1b"]
-  private_azs  = toset([
+  public_azs = ["us-east-1a", "us-east-1b"]
+  private_azs = toset([
     for subnet in values(local.private_subnets) :
     subnet.az
   ])

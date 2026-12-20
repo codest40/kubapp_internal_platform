@@ -17,8 +17,12 @@ from setup_provider import (
     get_provider,
     get_setting,
     normalize_ollama_host,
+    ProviderSetupError,
 )
 
+CI_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(CI_DIR))
+from error_handler import record_pipeline_error
 
 SERVER_NAME = "kubapp-ci-assessment"
 SERVER_VERSION = "0.1.0"
@@ -27,12 +31,7 @@ REQUEST_TIMEOUT = 600.0
 MAX_RESPONSE_BYTES = 1024 * 1024
 PROMPT_FILE = Path(__file__).resolve().parent / "prompts" / "assessment_message.txt"
 
-RECOMMENDATION_PRIORITIES = [
-    "low",
-    "medium",
-    "high",
-]
-
+RECOMMENDATION_PRIORITIES = ["low", "medium", "high"]
 RESPONSE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -87,6 +86,9 @@ RESPONSE_SCHEMA = {
 class AssessmentError(RuntimeError):
     """Raised when an assessment cannot be completed safely."""
 
+def enter_error(error, app_name="general_report", stage="ai_server"):
+    record_pipeline_error(app_name=app_name, stage=stage, error=error)
+    raise AssessmentError(error)
 
 server = MCPServer(
     name=SERVER_NAME,
@@ -104,46 +106,40 @@ server = MCPServer(
 def validate_request(request):
     """Validate the assessment envelope and ruleset."""
     if not isinstance(request, dict):
-        raise AssessmentError(
-            "Assessment request must be a dictionary."
-        )
+        error = ("Assessment request must be a dictionary.")
+        enter_error(error)
 
     context = request.get("context")
     rules = request.get("rules")
-
     if not isinstance(context, dict) or not context:
-        raise AssessmentError(
-            "Assessment context must be a non-empty dictionary."
-        )
-
+        error = ("Assessment context must be a non-empty dictionary.")
+        enter_error(error)
+    app_name = context.get("app_name")
+    if not isinstance(app_name, str) or not app_name.strip():
+        error = "Assessment context must specify a valid app_name."
+        enter_error(error)
     if not isinstance(rules, dict) or not rules:
-        raise AssessmentError(
-            "Assessment rules must be a non-empty dictionary."
-        )
-
+        error = ("Assessment rules must be a non-empty dictionary.")
+        enter_error(error, app_name=app_name)
     artifact_type = context.get("artifact_type")
 
     if (
         not isinstance(artifact_type, str)
         or not artifact_type.strip()
     ):
-        raise AssessmentError(
-            "Assessment context must specify an artifact_type."
-        )
+        error = "Assessment context must specify an artifact_type."
+        enter_error(error, app_name=app_name)
 
     if rules.get("artifact_type") != artifact_type:
-        raise AssessmentError(
-            "Assessment context and ruleset artifact types do not match."
-        )
+        error = ("Assessment context and ruleset artifact types do not match.")
+        enter_error(error, app_name=app_name)
 
     for field in ("ruleset_id", "ruleset_version"):
         value = rules.get(field)
 
         if not isinstance(value, str) or not value.strip():
-            raise AssessmentError(
-                f"Ruleset field {field!r} is missing or invalid."
-            )
-
+            error = (f"Ruleset field {field!r} is missing or invalid.")
+            enter_error(error, app_name=app_name)
     instructions = rules.get("instructions")
 
     if (
@@ -154,33 +150,26 @@ def validate_request(request):
             for item in instructions
         )
     ):
-        raise AssessmentError(
-            "Ruleset instructions must be a non-empty list of strings."
-        )
+        error = ("Ruleset instructions must be a non-empty list of strings.")
+        enter_error(error, app_name=app_name)
 
     declared_schema = rules.get("response_schema")
-
     if not isinstance(declared_schema, dict):
-        raise AssessmentError(
-            "Ruleset response_schema must be a dictionary."
-        )
-
-    return context, rules
+        error = ("Ruleset response_schema must be a dictionary.")
+        enter_error(error, app_name=app_name)
+    return app_name, context, rules
 
 
-def build_messages(context, rules):
+def build_messages(app_name, context, rules):
     """Build assessment messages using external instructions and untrusted data."""
     try:
         system_prompt = PROMPT_FILE.read_text(encoding="utf-8").strip()
     except OSError as exc:
-        raise AssessmentError(
-            "Unable to load the KUBAPP AI assessment message."
-        ) from exc
-
+        error = f"Unable to load the KUBAPP AI assessment message. {exc}"
+        enter_error(error, app_name=app_name)
     if not system_prompt:
-        raise AssessmentError(
-            "The KUBAPP AI assessment message is empty."
-        )
+        error = ("The KUBAPP AI assessment message is empty.")
+        enter_error(error, app_name=app_name)
 
     user_payload = {
         "assessment_rules": rules,
@@ -210,12 +199,11 @@ def build_messages(context, rules):
     ]
 
 
-def validate_model_result(result):
+def validate_model_result(app_name, result):
     """Reject malformed or incomplete model assessments."""
     if not isinstance(result, dict):
-        raise AssessmentError(
-            "The model response must be a JSON object."
-        )
+        error = ("The model response must be a JSON object.")
+        enter_error(error, app_name)
 
     expected_fields = {
         "decision",
@@ -225,9 +213,8 @@ def validate_model_result(result):
     }
 
     if set(result) != expected_fields:
-        raise AssessmentError(
-            "The model response contains missing or unexpected fields."
-        )
+        error = "The model response contains missing or unexpected fields."
+        enter_error(error, app_name)
 
     decision = result["decision"]
     reason = result["reason"]
@@ -235,14 +222,12 @@ def validate_model_result(result):
     recommendations = result["recommendations"]
 
     if type(decision) is not int or decision not in (0, 1):
-        raise AssessmentError(
-            "The model decision must be the integer 0 or 1."
-        )
+        error = "The model decision must be the integer 0 or 1."
+        enter_error(error, app_name=app_name)
 
     if not isinstance(reason, str) or not reason.strip():
-        raise AssessmentError(
-            "The model response must contain a non-empty reason."
-        )
+        error = "The model response must contain a non-empty reason."
+        enter_error(error, app_name=app_name)
 
     if (
         not isinstance(evidence, list)
@@ -251,32 +236,25 @@ def validate_model_result(result):
             for item in evidence
         )
     ):
-        raise AssessmentError(
-            "The model evidence must be a list of non-empty strings."
-        )
+        error = "The model evidence must be a list of non-empty strings."
+        enter_error(error, app_name=app_name)
 
     if not isinstance(recommendations, list):
-        raise AssessmentError(
-            "The model recommendations must be a list."
-        )
+        error = "The model recommendations must be a list."
+        enter_error(error, app_name=app_name)
 
     validated_recommendations = []
-
     for index, recommendation in enumerate(recommendations):
         if not isinstance(recommendation, dict):
-            raise AssessmentError(
-                f"Recommendation {index} must be an object."
-            )
-
+            error = f"Recommendation {index} must be an object."
+            enter_error(error, app_name=app_name)
         if set(recommendation) != {
             "priority",
             "action",
             "rationale",
         }:
-            raise AssessmentError(
-                f"Recommendation {index} contains missing or unexpected fields."
-            )
-
+            error = f"Recommendation {index} contains missing or unexpected fields."
+            enter_error(error, app_name=app_name)
         priority = recommendation["priority"]
         action = recommendation["action"]
         rationale = recommendation["rationale"]
@@ -285,20 +263,14 @@ def validate_model_result(result):
             not isinstance(priority, str)
             or priority not in RECOMMENDATION_PRIORITIES
         ):
-            raise AssessmentError(
-                f"Recommendation {index} has an invalid priority."
-            )
-
+            error = f"Recommendation {index} has an invalid priority."
+            enter_error(error, app_name=app_name)
         if not isinstance(action, str) or not action.strip():
-            raise AssessmentError(
-                f"Recommendation {index} must have a non-empty action."
-            )
-
+            error = f"Recommendation {index} must have a non-empty action."
+            enter_error(error, app_name=app_name)
         if not isinstance(rationale, str) or not rationale.strip():
-            raise AssessmentError(
-                f"Recommendation {index} must have a non-empty rationale."
-            )
-
+            error = f"Recommendation {index} must have a non-empty rationale."
+            enter_error(error, app_name=app_name)
         validated_recommendations.append(
             {
                 "priority": priority,
@@ -318,37 +290,32 @@ def validate_model_result(result):
     }
 
 
-def extract_json_object(text):
+def extract_json_object(app_name, text):
     """Decode a JSON object without accepting surrounding commentary."""
     if not isinstance(text, str) or not text.strip():
-        raise AssessmentError(
-            "The model returned an empty response."
-        )
+        error = "The model returned an empty response."
+        enter_error(error, app_name=app_name)
 
     text = text.strip()
-
     try:
         result = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise AssessmentError(
-            "The model did not return valid JSON."
-        ) from exc
+        error = f"The model did not return valid JSON. {exc}"
+        enter_error(error, app_name=app_name)
 
     if not isinstance(result, dict):
-        raise AssessmentError(
-            "The model response must be a JSON object."
-        )
-
-    return validate_model_result(result)
+        error = "The model response must be a JSON object."
+        enter_error(error, app_name=app_name)
+    return validate_model_result(app_name, result)
 
 
 def _request_timeout():
     return httpx.Timeout(REQUEST_TIMEOUT)
 
 
-async def _call_ollama(messages, model):
+async def _call_ollama(app_name, messages, model):
     """Generate an assessment using the configured Ollama endpoint."""
-    endpoint, _ = normalize_ollama_host()
+    endpoint, _ = normalize_ollama_host(app_name)
     url = f"{endpoint.rstrip('/')}/api/chat"
 
     payload = {
@@ -396,33 +363,30 @@ async def _call_ollama(messages, model):
         )
 
     except Exception as exc:
-        print(
+        error = (
             f"[AI OLLAMA] Request failed after "
             f"{loop.time() - started_at:.1f}s: "
-            f"{type(exc).__name__}: {exc}",
-            file=sys.stderr,
-            flush=True,
+            f"{type(exc).__name__}: {exc}"
         )
-        raise
+        enter_error(error, app_name=app_name)
+
+    if not isinstance(data, dict):
+        error =  "Ollama returned an unexpected data response."
+        enter_error(error, app_name=app_name)
 
     message = data.get("message")
-
     if not isinstance(message, dict):
-        raise AssessmentError(
-            "Ollama returned an unexpected response."
-        )
-
-    return extract_json_object(message.get("content", ""))
+        error =  "Ollama returned an unexpected message response."
+        enter_error(error, app_name=app_name)
+    return extract_json_object(app_name, message.get("content", ""))
 
 
-async def _call_openai(messages, model):
+async def _call_openai(app_name, messages, model):
     """Generate an assessment using the OpenAI chat completions API."""
     api_key = get_setting("OPENAI_API_KEY")
-
     if not api_key:
-        raise AssessmentError(
-            "OPENAI_API_KEY is required for the OpenAI provider."
-        )
+        error =  "OPENAI_API_KEY is required for the OpenAI provider."
+        enter_error(error, app_name=app_name)
 
     base_url = get_setting(
         "OPENAI_BASE_URL",
@@ -430,9 +394,8 @@ async def _call_openai(messages, model):
     ).rstrip("/")
 
     if not base_url.startswith("https://"):
-        raise AssessmentError(
-            "OPENAI_BASE_URL must use HTTPS."
-        )
+        error = "OPENAI_BASE_URL must use HTTPS."
+        enter_error(error, app_name=app_name)
 
     payload = {
         "model": model,
@@ -448,42 +411,52 @@ async def _call_openai(messages, model):
         },
     }
 
-    async with httpx.AsyncClient(
-        timeout=_request_timeout(),
-        trust_env=False,
-    ) as client:
-        response = await client.post(
-            f"{base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-            },
-            json=payload,
+    try:
+        async with httpx.AsyncClient(
+            timeout=_request_timeout(),
+            trust_env=False,
+        ) as client:
+            response = await client.post(
+                f"{base_url}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                },
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        error = (
+            f"OpenAI assessment request failed: "
+            f"{type(exc).__name__}: {exc}"
         )
-        response.raise_for_status()
-        data = response.json()
+        enter_error(error, app_name=app_name)
+
+    if not isinstance(data, dict):
+        error =  "OpenAI returned an unexpected data response."
+        enter_error(error, app_name=app_name)
 
     choices = data.get("choices")
-
     if not isinstance(choices, list) or not choices:
-        raise AssessmentError(
-            "OpenAI returned no assessment choices."
-        )
+        error =  "OpenAI returned no assessment choices."
+        enter_error(error, app_name=app_name)
+    if not isinstance(choices[0], dict):
+        error = "OpenAI returned an invalid assessment choice."
+        enter_error(error, app_name=app_name)
 
     message = choices[0].get("message", {})
-
     if not isinstance(message, dict):
-        raise AssessmentError(
-            "OpenAI returned an unexpected message."
-        )
+        error = "OpenAI returned an unexpected message."
+        enter_error(error, app_name=app_name)
 
     if message.get("refusal"):
-        raise AssessmentError(
-            "The OpenAI model refused the assessment."
-        )
-    return extract_json_object(message.get("content", ""))
+        error = "The OpenAI model refused the assessment."
+        enter_error(error, app_name=app_name)
+
+    return extract_json_object(app_name, message.get("content", ""))
 
 
-async def _call_google(messages: list[dict[str, str]], model: str) -> dict:
+async def _call_google(app_name, messages: list[dict[str, str]], model: str) -> dict:
     """Generate an assessment using the Google Gemini API with HTTP diagnostics."""
     import time
     import traceback
@@ -492,17 +465,14 @@ async def _call_google(messages: list[dict[str, str]], model: str) -> dict:
     started = time.monotonic()
 
     api_key = get_setting("GOOGLE_API_KEY")
-
     if not api_key:
-        raise AssessmentError(
-            "GOOGLE_API_KEY is required for the Google provider."
-        )
+        error = "GOOGLE_API_KEY is required for the Google provider."
+        enter_error(error, app_name=app_name)
 
     model_name = model.removeprefix("models/")
     if not re.fullmatch(r"[A-Za-z0-9._:-]+", model_name):
-        raise AssessmentError(
-            "The configured Google model name is invalid."
-        )
+        error = "The configured Google model name is invalid."
+        enter_error(error, app_name=app_name)
 
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -583,7 +553,6 @@ async def _call_google(messages: list[dict[str, str]], model: str) -> dict:
     }
 
     timeout = _request_timeout()
-
     print(f"{debug} Request starting", file=sys.stderr, flush=True)
     print(f"{debug} Model: {model_name}", file=sys.stderr, flush=True)
     print(f"{debug} Timeout: {timeout}", file=sys.stderr, flush=True)
@@ -625,56 +594,11 @@ async def _call_google(messages: list[dict[str, str]], model: str) -> dict:
 
     except httpx.HTTPError as exc:
         elapsed = time.monotonic() - started
-
-        print(
-            f"{debug} Request failed after {elapsed:.3f}s",
-            file=sys.stderr,
-            flush=True,
+        error = (
+            f"Google provider request failed after "
+            f"{elapsed:.3f}s: {type(exc).__name__}: {exc}"
         )
-        print(
-            f"{debug} Exception type: "
-            f"{type(exc).__module__}.{type(exc).__name__}",
-            file=sys.stderr,
-            flush=True,
-        )
-        print(
-            f"{debug} Exception message: {exc!r}",
-            file=sys.stderr,
-            flush=True,
-        )
-
-        traceback.print_exc(file=sys.stderr)
-        raise
-
-    elapsed = time.monotonic() - started
-
-    print(
-        f"{debug} HTTP status: {response.status_code}",
-        file=sys.stderr,
-        flush=True,
-    )
-    print(
-        f"{debug} Elapsed: {elapsed:.3f}s",
-        file=sys.stderr,
-        flush=True,
-    )
-    print(
-        f"{debug} Response content-type: "
-        f"{response.headers.get('content-type', '<missing>')}",
-        file=sys.stderr,
-        flush=True,
-    )
-    print(
-        f"{debug} Response bytes: {len(response.content)}",
-        file=sys.stderr,
-        flush=True,
-    )
-    print(
-        f"{debug} Google request ID: "
-        f"{response.headers.get('x-request-id', '<missing>')}",
-        file=sys.stderr,
-        flush=True,
-    )
+        enter_error(error, app_name=app_name)
 
     if response.is_error:
         print(
@@ -682,10 +606,11 @@ async def _call_google(messages: list[dict[str, str]], model: str) -> dict:
             file=sys.stderr,
             flush=True,
         )
-        raise AssessmentError(
+        error = (
             f"Google API returned HTTP {response.status_code}: "
             f"{response.text[:4000]}"
         )
+        enter_error(error, app_name=app_name)
 
     try:
         data = response.json()
@@ -695,40 +620,43 @@ async def _call_google(messages: list[dict[str, str]], model: str) -> dict:
             file=sys.stderr,
             flush=True,
         )
-        print(
-            f"{debug} Response preview: {response.text[:4000]}",
-            file=sys.stderr,
-            flush=True,
+        error = (
+            f"{debug} Invalid JSON response. "
+            f"Response preview: {response.text[:4000]} "
         )
-        traceback.print_exc(file=sys.stderr)
-        raise
+        enter_error(error, app_name=app_name)
+
+    if not isinstance(data, dict):
+        error =  "Google returned an unexpected data response."
+        enter_error(error, app_name=app_name)
 
     candidates = data.get("candidates")
-
     if not isinstance(candidates, list) or not candidates:
-        print(
-            f"{debug} No candidates in response; keys={list(data.keys())}",
-            file=sys.stderr,
-            flush=True,
-        )
-        raise AssessmentError(
+        error = (
             "Google returned no assessment candidates."
+            f"{debug} No candidates in response; keys={list(data.keys())}"
         )
+        enter_error(error, app_name=app_name)
 
     candidate = candidates[0]
-
+    if not isinstance(candidate, dict):
+        error = "Google returned an invalid assessment candidate."
+        enter_error(error, app_name=app_name)
     if candidate.get("finishReason") == "SAFETY":
-        print(
-            f"{debug} Google blocked the response for safety",
-            file=sys.stderr,
-            flush=True,
+        error = (
+            f"{debug} Google blocked the response for safety"
         )
-        raise AssessmentError(
-            "Google blocked the assessment response."
-        )
+        enter_error(error, app_name=app_name)
 
     content = candidate.get("content", {})
     parts = content.get("parts", [])
+    if not isinstance(content, dict):
+        error = "Google returned an invalid assessment content object."
+        enter_error(error, app_name=app_name)
+
+    if not isinstance(parts, list):
+        error = "Google returned an invalid assessment parts list."
+        enter_error(error, app_name=app_name)
 
     text_parts = [
         part["text"]
@@ -738,98 +666,68 @@ async def _call_google(messages: list[dict[str, str]], model: str) -> dict:
     ]
 
     if len(text_parts) != 1:
-        print(
+        error = (
+            "Google returned an unexpected assessment response. "
             f"{debug} Unexpected response structure; "
             f"finishReason={candidate.get('finishReason')!r}, "
-            f"parts_count={len(parts) if isinstance(parts, list) else 'invalid'}",
-            file=sys.stderr,
-            flush=True,
+            f"parts_count={len(parts) if isinstance(parts, list) else 'invalid'}"
         )
-        raise AssessmentError(
-            "Google returned an unexpected assessment response."
-        )
+        enter_error(error, app_name=app_name)
 
     print(
         f"{debug} Response validated successfully",
         file=sys.stderr,
         flush=True,
     )
-    return extract_json_object(text_parts[0])
+    return extract_json_object(app_name, text_parts[0])
 
 
-async def generate_assessment(context, rules):
+async def generate_assessment(app_name, context, rules):
     """Dispatch the assessment to the selected configured provider."""
     try:
+        provider = get_provider(app_name)
+        model = get_model(app_name, provider)
+    except ProviderSetupError:
+        raise
+    except Exception as exc:
+        error = f"KUBAPP could not resolve the configured AI provider. {exc}"
+        enter_error(error, app_name=app_name)
+
+    messages = build_messages(app_name, context, rules)
+    try:
+        if provider == "ollama":
+            return await _call_ollama(app_name, messages, model)
+
+        if provider == "openai":
+            return await _call_openai(app_name, messages, model)
+
+        if provider == "google":
+            return await _call_google(app_name, messages, model)
+
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
         print(
-            "[AI DEBUG] Environment at assessment entry:",
-            {
-                name: (
-                    os.environ.get(name, "").strip()
-                    if name in ("LLM_PROVIDER", "LLM_MODEL", "OLLAMA_MODEL")
-                    else bool(os.environ.get(name, "").strip())
-                )
-                for name in (
-                    "LLM_PROVIDER",
-                    "LLM_MODEL",
-                    "OLLAMA_MODEL",
-                    "OLLAMA_HOST",
-                )
-            },
+            f"The {provider} provider returned HTTP status {status}.",
             file=sys.stderr,
             flush=True,
         )
-
-        provider = get_provider()
-        model = get_model(provider)
-
-    except Exception as exc:
-        raise AssessmentError(
-            "KUBAPP could not resolve the configured AI provider."
-        ) from exc
-
-    messages = build_messages(context, rules)
-
-    context_id = {
-        "app_name": context.get("app_name"),
-        "artifact_type": context.get("artifact_type"),
-    }
-
-    print(
-        f"[AI DEBUG] Assessment identity: {context_id}",
-        file=sys.stderr,
-        flush=True,
-    )
-
-    try:
-        if provider == "ollama":
-            return await _call_ollama(messages, model)
-
-        if provider == "openai":
-            return await _call_openai(messages, model)
-
-        if provider == "google":
-            return await _call_google(messages, model)
-
-    except AssessmentError:
         raise
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-
-        raise AssessmentError(
-            f"The {provider} provider returned HTTP status {status}."
-        ) from exc
     except (httpx.HTTPError, ValueError) as exc:
-        raise AssessmentError(
-            f"The {provider} provider request failed."
-        ) from exc
+        print(
+            f"The {provider} provider request failed.",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise
     except Exception as exc:
-        raise AssessmentError(
-            f"The {provider} assessment could not be completed."
-        ) from exc
-
-    raise AssessmentError(
-        f"Unsupported assessment provider: {provider!r}."
-    )
+        print(
+            f"The {provider} assessment could not be completed",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise
+    error = (f"Unsupported assessment provider: {provider!r}.")
+    enter_error(error, app_name=app_name)
 
 
 @server.tool(
@@ -841,7 +739,7 @@ async def generate_assessment(context, rules):
 )
 async def assess_artifact(request: dict) -> dict:
     """MCP entry point for a KUBAPP CI assessment request."""
-    context, rules = validate_request(request)
+    app_name, context, rules = validate_request(request)
 
     serialized_size = len(
         json.dumps(
@@ -851,11 +749,9 @@ async def assess_artifact(request: dict) -> dict:
     )
 
     if serialized_size > MAX_RESPONSE_BYTES:
-        raise AssessmentError(
-            "Assessment request exceeds the permitted input size."
-        )
-
-    return await generate_assessment(context, rules)
+        error = "Assessment request exceeds the permitted input size."
+        enter_error(error, app_name=app_name)
+    return await generate_assessment(app_name, context, rules)
 
 
 async def main():

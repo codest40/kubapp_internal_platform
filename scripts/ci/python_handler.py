@@ -1,5 +1,3 @@
-import sys
-
 from reuse import (
     get_latest_commit_id,
     run_platform_command,
@@ -11,6 +9,7 @@ from dependency_mgt import stage_dependency
 from run_ci import CIRunner
 from platform_decision import KUBAPP_DECISION
 from ai_analysis import analyze_data
+from error_handler import record_pipeline_error
 
 class PythonHandler:
     def __init__(
@@ -42,13 +41,33 @@ class PythonHandler:
             else (env.copy() if env is not None else {})
         )
 
+    def enter_error(self, stage, error, fail=True):
+        record_pipeline_error(app_name=self.app_name, stage=stage, error=error)
+        if fail:
+            raise RuntimeError(error)
+
     def ensure_var_exist(self, function, command):
         result = self.ci_commands.get(command)
         if not result:
-            raise RuntimeError(
+            error = (
                 f"[{self.app_name}] {function.upper()} GATE FAILED: "
                 "Command is unavailable or not correctly configured."
             )
+            self.enter_error("command_validation", error)
+        if (
+            not isinstance(result, list)
+            or not result
+            or not all(
+                isinstance(item, str) and item.strip()
+                for item in result
+            )
+        ):
+            error = (
+                f"[{self.app_name}] {function.upper()} GATE FAILED: "
+                "Configured command must be a nonempty list of strings."
+            )
+            self.enter_error("command_validation", error)
+
         print(
             f"[{self.app_name}] {function.upper()} command: "
             f"{' '.join(result)}"
@@ -58,13 +77,15 @@ class PythonHandler:
     def install_dependencies(self):
         allowed_manifests = ["requirements.txt", "pyproject.toml"]
         if self.manifest.name not in allowed_manifests:
-            raise RuntimeError(
-                f"Unsupported Python manifest: {self.manifest.name}"
-            )
+            error = (f"Unsupported Python manifest: {self.manifest.name}")
+            self.enter_error("dependency_installation", error)
+
         if self.execution_image is None:
-            raise RuntimeError(
+            error = (
                 f"[{self.app_name}] No Python execution image configured."
             )
+            self.enter_error("dependency_installation", error)
+
         print(
             f"[{self.app_name}] Preparing Python dependencies "
             "in the execution image..."
@@ -89,9 +110,10 @@ class PythonHandler:
             execution_image=self.execution_image,
         )
         if self.component_environment is None:
-            raise RuntimeError(
+            error = (
                 f"[{self.app_name}] Component environment is unavailable."
             )
+            self.enter_error("check_environment", error)
 
         self.component_environment.set_dependency_environment(
             self.staged_dependencies
@@ -103,7 +125,6 @@ class PythonHandler:
 
     def lint(self):
         print(f"[{self.app_name}] Started Linting......")
-
         command = self.ensure_var_exist("lint", "lint")
         command = ensure_command_is_safe(command, "python")
         run_component_command(
@@ -112,12 +133,10 @@ class PythonHandler:
             cwd=self.app_dir,
             label=f"[{self.app_name}] Lint",
         )
-
         print(f"[{self.app_name}] Lint passed successfully")
 
     def security_analysis(self):
         print(f"[{self.app_name}] Started Security Analysis......")
-
         command = self.ensure_var_exist("security_analysis", "security")
         command = ensure_command_is_safe(command, "python")
 
@@ -127,7 +146,6 @@ class PythonHandler:
             cwd=self.app_dir,
             label=f"[{self.app_name}] Security Analysis",
         )
-
         print(f"[{self.app_name}] Security Analysis passed successfully")
 
     def unit_tests(self):
@@ -142,15 +160,16 @@ class PythonHandler:
             cwd=self.app_dir,
             label=f"[{self.app_name}] Unit Tests",
         )
-
         print(f"[{self.app_name}] Unit Tests passed successfully")
 
     def build_from_dockerfile(self):
         if not self.dockerfile:
-            print(
+            error = (
                 f"[{self.app_name}] No Dockerfile found. "
                 "Skipping Docker build..."
             )
+            self.enter_error("check_dockerfile", error, fail=False)
+            print(error)
             return None
         result = analyze_data({
                 "app_name": self.app_name,

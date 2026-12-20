@@ -10,9 +10,14 @@ import shutil
 import subprocess
 from pathlib import Path
 import textwrap
+from error_handler import record_pipeline_error
 
 class PythonStagingError(RuntimeError):
     """Raised when Python dependency preparation fails."""
+
+def enter_error(app_name, stage, error):
+    record_pipeline_error(app_name=app_name, stage=stage, error=error)
+    raise PythonStagingError(error)
 
 
 _CONTAINER_COMPONENT = "/workspace"
@@ -24,23 +29,24 @@ _PIP_AUDIT_VERSION = "2.10.1"
 _PIP_AUDIT_VENV = "/tmp/kubapp-pip-audit-venv"
 
 
-def _podman_path() -> str:
+def _podman_path(app_name) -> str:
     """Resolve Podman from supported absolute paths."""
-
-    for candidate in ("/usr/local/bin/podman", "/usr/bin/podman"):
-        path = Path(candidate)
-        if path.is_file() and path.stat().st_mode & 0o111:
-            return str(path)
-
-    raise PythonStagingError(
-        "Podman executable was not found in the supported paths."
-    )
-
+    try:
+        for candidate in ("/usr/local/bin/podman", "/usr/bin/podman"):
+            path = Path(candidate)
+            if path.is_file() and path.stat().st_mode & 0o111:
+                return str(path)
+    except OSError as exc:
+        error = "Podman executable was not found in the supported paths."
+        enter_error(app_name, stage="podman_path_validation", error=error)
+    error = "Podman executable was not found in the supported paths."
+    enter_error(app_name, stage="podman_path_validation", error=error)
 
 def _run_podman(
     command: list[str],
     *,
     label: str,
+    app_name: str,
 ) -> subprocess.CompletedProcess[str]:
     """Run a Podman operation and retain useful failure output."""
 
@@ -53,96 +59,101 @@ def _run_podman(
             stderr=subprocess.PIPE,
         )
     except OSError as exc:
-        raise PythonStagingError(
-            f"{label}: could not execute Podman: {exc}"
-        ) from exc
+        error = f"{label}: could not execute Podman: {exc}"
+        enter_error(app_name, stage="podman_validation", error=error)
 
     if result.returncode != 0:
-        #details = (result.stderr or result.stdout or "").strip()
         details = "\n".join(
              part for part in (result.stdout, result.stderr) if part
         ).strip()
-        raise PythonStagingError(
+        error = (
             f"{label} failed with exit code {result.returncode}."
             + (f"\n{details}" if details else "")
         )
+        enter_error(app_name, stage="podman_validation", error=error)
 
     if result.stdout:
         print(result.stdout, end="")
-
     if result.stderr:
         print(result.stderr, end="")
-
     return result
 
 
-def _ensure_image_available(podman: str, image: str) -> None:
+def _ensure_image_available(podman: str, image: str, app_name: str) -> None:
     """Ensure preparation and execution can use the configured image."""
 
-    result = subprocess.run(
-        [podman, "image", "exists", image],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        result = subprocess.run(
+            [podman, "image", "exists", image],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        error = f"OSError Exception: {exc}"
+        enter_error(app_name, stage="podman_validation", error=error)
 
     if result.returncode == 0:
         return
-
     _run_podman(
         [podman, "pull", image],
         label=f"Pulling Python execution image {image}",
+        app_name=app_name,
     )
 
 def _publish_sbom(sbom_path: Path, app_name: str) -> Path:
     """Validate and atomically publish an SBOM to the KUBAPP repository."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", app_name):
-        raise PythonStagingError(
-            f"Invalid application name for SBOM publication: {app_name!r}"
-        )
-
+        error = f"Invalid application name for SBOM publication: {app_name!r}"
+        enter_error(app_name, stage="sbom_validation", error=error)
     try:
         sbom = json.loads(sbom_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        raise PythonStagingError(
-            f"Cannot read generated SBOM {sbom_path}: {exc}"
-        ) from exc
+        error = f"Cannot read generated SBOM {sbom_path}: {exc}"
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     if not isinstance(sbom, dict):
-        raise PythonStagingError("Generated SBOM must be a JSON object")
+        error = "Generated SBOM must be a JSON object"
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     app_section = sbom.get("app_section")
     kubapp_section = sbom.get("kubapp_data", {}).get("section") \
         if isinstance(sbom.get("kubapp_data"), dict) else None
 
     if not isinstance(app_section, dict):
-        raise PythonStagingError("SBOM is missing app_section")
+        error = "SBOM is missing app_section"
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     if app_section.get("app_name") != app_name:
-        raise PythonStagingError(
+        error = (
             f"SBOM application mismatch: expected {app_name!r}, "
             f"got {app_section.get('app_name')!r}"
         )
+        enter_error(app_name, stage="app_name_validation", error=error)
 
     if app_section.get("runtime") != "python":
-        raise PythonStagingError("SBOM runtime must be 'python'")
+        error = "SBOM runtime must be 'python'"
+        enter_error(app_name, stage="runtime_validation", error=error)
 
     if not isinstance(app_section.get("packages"), dict):
-        raise PythonStagingError("SBOM app_section.packages must be an object")
+        error = "SBOM app_section.packages must be an object"
+        enter_error(app_name, stage="package_validation", error=error)
 
     if not isinstance(kubapp_section, dict):
-        raise PythonStagingError("SBOM is missing kubapp_data.section")
+        error = "SBOM is missing kubapp_data.section"
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     if not isinstance(kubapp_section.get("tools"), dict):
-        raise PythonStagingError("SBOM kubapp_data.section.tools must be an object")
+        error = "SBOM kubapp_data.section.tools must be an object"
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     if not kubapp_section["tools"].get("pip-audit"):
-        raise PythonStagingError("SBOM is missing the pip-audit version")
+        error = "SBOM is missing the pip-audit version"
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     if not isinstance(kubapp_section.get("packages"), dict):
-        raise PythonStagingError(
-            "SBOM kubapp_data.section.packages must be an object"
-        )
+        error = "SBOM kubapp_data.section.packages must be an object"
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     repo_root = Path(__file__).resolve().parents[2]
     sbom_dir = repo_root / "gitops" / "state" / "sbom"
@@ -169,9 +180,8 @@ def _publish_sbom(sbom_path: Path, app_name: str) -> Path:
             temp_path.unlink(missing_ok=True)
 
     except OSError as exc:
-        raise PythonStagingError(
-            f"Failed to publish SBOM for {app_name}: {exc}"
-        ) from exc
+        error = f"Failed to publish SBOM for {app_name}: {exc}"
+        enter_error(app_name, stage="sbom_validation", error=error)
 
     print(f"[python_mgt] Published SBOM: {target}")
     return target
@@ -183,9 +193,7 @@ def _build_install_script(
 ) -> str:
     """Build the dependency installation and verification script."""
 
-    venv_python = (
-        f"{_CONTAINER_DEPENDENCIES}/{_VENV_NAME}/bin/python"
-    )
+    venv_python = (f"{_CONTAINER_DEPENDENCIES}/{_VENV_NAME}/bin/python")
     audit_python = f"{_PIP_AUDIT_VENV}/bin/python"
     audit_command = f"{_PIP_AUDIT_VENV}/bin/pip-audit"
 
@@ -212,7 +220,6 @@ def _build_install_script(
 
     elif manifest_name == "pyproject.toml":
         build_dir = "/tmp/kubapp-build"
-
         commands.extend(
             [
                 f"mkdir -p {shlex.quote(build_dir)}",
@@ -228,9 +235,8 @@ def _build_install_script(
         )
 
     else:
-        raise PythonStagingError(
-            f"Unsupported Python manifest: {manifest_name}"
-        )
+        error = f"Unsupported Python manifest: {manifest_name}"
+        enter_error(app_name, stage="manifest_validation", error=error)
 
     # Install KUBAPP's pinned scanner in a separate environment.
     commands.extend(
@@ -377,17 +383,11 @@ def _build_install_script(
     commands.append(
         f"{shlex.quote(venv_python)} -c {shlex.quote(sbom_script)}"
     )
-
-    commands.append(
-        f"{shlex.quote(venv_python)} -c "
-        f"{shlex.quote(sbom_script)}"
-    )
     commands.append(
         f"{shlex.quote(venv_python)} -c "
         "'import sys; print(\"Prepared interpreter:\", sys.executable); "
         "print(\"Python version:\", sys.version)'"
     )
-
     return " && ".join(commands)
 
 
@@ -408,58 +408,54 @@ def stage_python_dependency(
     read-only mounts into CI execution containers.
     """
     if not isinstance(app_name, str) or not app_name.strip():
-        raise PythonStagingError(
-            "app_name must be a nonempty string."
-        )
+        error = "app_name must be a nonempty string."
+        enter_error(app_name, stage="app_name_validation", error=error)
+
     try:
         component_path = Path(component_dir).resolve(strict=True)
         manifest_path = Path(manifest).resolve(strict=True)
     except (OSError, RuntimeError) as exc:
-        raise PythonStagingError(
-            f"Cannot resolve component or manifest: {exc}"
-        ) from exc
+        error = f"Cannot resolve component or manifest: {exc}"
+        enter_error(app_name, stage="path_validation", error=error)
 
     if not component_path.is_dir():
-        raise PythonStagingError(
-            f"Component directory is not a directory: {component_path}"
-        )
+        error = f"Component directory is not a directory: {component_path}"
+        enter_error(app_name, stage="path_validation", error=error)
 
     if not manifest_path.is_file():
-        raise PythonStagingError(
-            f"Dependency manifest is not a file: {manifest_path}"
-        )
+        error = f"Dependency manifest is not a file: {manifest_path}"
+        enter_error(app_name, stage="manifest_validation", error=error)
 
     if manifest_path.name not in {"requirements.txt", "pyproject.toml"}:
-        raise PythonStagingError(
-            f"Unsupported Python manifest: {manifest_path.name}"
-        )
-
+        error = f"Unsupported Python manifest: {manifest_path.name}"
+        enter_error(app_name, stage="manifest_validation", error=error)
     try:
         manifest_relative = manifest_path.relative_to(component_path)
     except ValueError as exc:
-        raise PythonStagingError(
-            "The Python manifest must be inside the component directory."
-        ) from exc
+        error = "The Python manifest must be inside the component directory."
+        enter_error(app_name, stage="manifest_validation", error=error)
 
     if not isinstance(execution_image, str) or not execution_image.strip():
-        raise PythonStagingError(
-            "execution_image must be a nonempty string."
-        )
-
-    if staging_root is None:
-        root = Path(tempfile.gettempdir()) / "kubapp-ci-dependencies"
-    else:
-        root = Path(staging_root).resolve()
-
-    root.mkdir(parents=True, exist_ok=True)
-    staging_dir = Path(
-        tempfile.mkdtemp(prefix="python-", dir=str(root))
-    ).resolve()
+        error = "execution_image must be a nonempty string."
+        enter_error(app_name, stage="image_validation", error=error)
 
     try:
-        podman = _podman_path()
-        _ensure_image_available(podman, execution_image)
+        if staging_root is None:
+            root = Path(tempfile.gettempdir()) / "kubapp-ci-dependencies"
+        else:
+            root = Path(staging_root).resolve()
 
+        root.mkdir(parents=True, exist_ok=True)
+        staging_dir = Path(
+            tempfile.mkdtemp(prefix="python-", dir=str(root))
+        ).resolve()
+    except OSError as exc:
+        error = f"Failed to make staging dir: {exc}"
+        enter_error(app_name, stage="staging_validation", error=error)
+
+    try:
+        podman = _podman_path(app_name)
+        _ensure_image_available(podman, execution_image, app_name)
         install_script = _build_install_script(
             app_name,
             manifest_path.name,
@@ -507,26 +503,27 @@ def stage_python_dependency(
                 "Preparing and auditing Python dependencies for "
                 f"{component_path.name}"
             ),
+            app_name=app_name,
         )
 
         sbom_path = staging_dir / "sbom.json"
         if not sbom_path.is_file():
-            raise PythonStagingError(
+            error = (
                 "Python dependency preparation did not produce an SBOM: "
                 f"{sbom_path}"
             )
+            enter_error(app_name, stage="dependency_validation", error=error)
 
         _publish_sbom(sbom_path, app_name)
-
         venv_python = (
             staging_dir / _VENV_NAME / "bin" / "python"
         )
-
         if not (venv_python.is_file() or venv_python.is_symlink()):
-            raise PythonStagingError(
+            error = (
                 "Preparation finished without producing the virtual "
                 f"environment interpreter: {venv_python}"
             )
+            enter_error(app_name, stage="dependency_validation", error=error)
 
         metadata = [
             f"execution_image={execution_image}",
@@ -537,10 +534,14 @@ def stage_python_dependency(
             "installation_location=prepared_container",
         ]
 
-        (staging_dir / ".kubapp-staging-info").write_text(
-            "\n".join(metadata) + "\n",
-            encoding="utf-8",
-        )
+        try:
+            (staging_dir / ".kubapp-staging-info").write_text(
+                "\n".join(metadata) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            error = f"Failed to write staging metadata: {exc}"
+            enter_error(app_name, stage="staging_validation", error=error)
 
         print(
             "[python_mgt] Prepared and audited Python environment at "

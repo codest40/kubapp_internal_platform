@@ -1,0 +1,24 @@
+sonarqube:
+  enabled: true
+
+  quality_profile:
+    name: KUBAPP Python Baseline
+    language: py
+    rules:
+      - python:S1763
+      - python:S2068
+      - python:S5332
+      - python:S4423
+      - python:S125
+
+  quality_gate:
+    name: KUBAPP Quality Gate
+    conditions:
+      overall:
+        bugs: 0
+        vulnerabilities: 0
+        security_rating: A
+      new_code:
+        security_hotspots_reviewed: 100
+        security_rating: A
+

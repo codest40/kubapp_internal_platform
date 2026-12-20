@@ -6,13 +6,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import reuse
-from app_validator import ValidateApp
+from container_validator import ValidateContainer
 from container import ContainerManager
 from detect_runtime import get_runtime_handler
 from validate import validate_apps
 from manage_env import prepare_component_environment
 from check_podman_capability import log_podman_capability_assessment
+from sonarqube.cleanup import run_sonarqube_cleanup
 from variables import CI_COMMANDS, EXTRA_MANIFESTS, MANIFESTS, RUNTIME_IMAGES
+from error_handler import (
+   init_file, print_pipeline_errors, cleanup_pipeline_errors,
+   record_pipeline_error
+)
 
 
 DOCKER_USER = os.getenv("DOCKER_USER")
@@ -20,7 +25,6 @@ DOCKER_PASS = os.getenv("DOCKER_PASS")
 ENV = os.getenv("ENV", "dev")
 STRICT_MODE = os.getenv("STRICT_MODE", "true").strip().lower() == "true"
 FAIL_MODE = os.getenv("FAIL_MODE", "true").strip().lower() == "true"
-
 
 PROJECT_ROOT = Path(reuse.get_root())
 RUNTIME_LIST = set(MANIFESTS.values())
@@ -120,9 +124,13 @@ def build_component(app_dir, component):
 
         handler_class = get_runtime_handler(runtime)
         if handler_class is None:
-            raise RuntimeError(
-                f"No runtime handler found for {runtime}"
+            err_msg = f"No runtime handler found for {runtime}"
+            record_pipeline_error(
+                app_name=app_name,
+                stage="runtime_validation",
+                error=err_msg,
             )
+            raise RuntimeError(err_msg)
 
         handler = handler_class(
             app_name=app_name,
@@ -150,11 +158,15 @@ def build_component(app_dir, component):
         )
 
         if not image:
-            raise RuntimeError(
-                f"CI checks or image build failed for {app_name}"
+            exc = f"CI checks or image build failed for {app_name}"
+            record_pipeline_error(
+                app_name=app_name,
+                stage="image_Build",
+                error=exc,
             )
+            raise RuntimeError(exc)
 
-        validator = ValidateApp(
+        validator = ValidateContainer(
             app_name=app_name,
             app_dir=component_dir,
             runtime=runtime,
@@ -164,20 +176,16 @@ def build_component(app_dir, component):
 
         image_tag = validator.tag(image, DOCKER_USER)
         validator.validate_image(image_tag)
-
         extra_ci_config = component["extra_ci_config"]
         healthcheck = extra_ci_config["healthcheck"]
         app_port = healthcheck["app_port"]
-        host_port = healthcheck["host_port"]
         endpoints = healthcheck["endpoints"]
         expected_status = healthcheck.get("expected_status", 200)
 
-        container_manager = ContainerManager()
-        container = container_manager.start_container(
+        container_manager = ContainerManager(app_name)
+        container, host_port = container_manager.start_container(
             image=image_tag,
-            container_name=app_name,
             app_port=app_port,
-            host_port=host_port,
         )
 
         try:
@@ -189,9 +197,13 @@ def build_component(app_dir, component):
             )
 
             if not health_success:
-                raise RuntimeError(
-                    f"Health checks failed for {app_name}"
+                exc = f"Health checks failed for {app_name}"
+                record_pipeline_error(
+                    app_name=app_name,
+                    stage="Health_check",
+                    error=exc,
                 )
+                raise RuntimeError(exc)
 
         finally:
             try:
@@ -213,7 +225,6 @@ def build_component(app_dir, component):
                 else None
             ),
         }
-
         print(f"[{app_name}] CI completed successfully")
         return app_name, True, app_result
 
@@ -370,6 +381,7 @@ def main():
     """
     Orchestrate validation, classification, builds, and final data saving.
     """
+    error_file = init_file()
     ALL_APPS.clear()
 
     try:
@@ -383,8 +395,8 @@ def main():
         if not classified_apps:
             print("No applications remain after classification.")
             return 1
-
         build_signal = start_app_build(classified_apps)
+        run_sonarqube_cleanup(classified_apps, ALL_APPS)
 
         if not build_signal and FAIL_MODE:
             print("One or more application builds failed.")
@@ -399,6 +411,17 @@ def main():
         print(f"CI workflow failed: {exc}")
         return 1
 
+    finally:
+        try:
+            print_pipeline_errors()
+        except Exception as exc:
+            print(f"Failed to produce CI error report: {exc}")
+            print(f"Error report preserved at: {error_file}")
+        else:
+            try:
+                cleanup_pipeline_errors()
+            except Exception as exc:
+                print(f"Failed to clean up CI error report: {exc}")
 
 if __name__ == "__main__":
     sys.exit(main())

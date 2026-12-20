@@ -10,10 +10,14 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from variables import RUNTIME_DEPENDENCY_CONFIG
-
+from error_handler import record_pipeline_error
 
 class PodmanExecutionError(RuntimeError):
     """Raised when the Podman execution boundary cannot be established."""
+
+def enter_error(app_name, error, stage):
+    record_pipeline_error(app_name=app_name, stage=stage, error=error)
+    raise PodmanExecutionError(error)
 
 
 class PodmanExecution:
@@ -26,6 +30,7 @@ class PodmanExecution:
     def __init__(
         self,
         *,
+        app_name: str,
         image: str,
         component_dir: Path,
         component_env: Mapping[str, str],
@@ -39,20 +44,21 @@ class PodmanExecution:
         dependency_dir: Path | None = None,
         runtime: str | None = None,
     ) -> None:
+        if not isinstance(app_name, str) or not app_name.strip():
+            error = "A nonempty execution app_name is required."
+            enter_error(app_name, error, stage="value_validation")
+
         if not isinstance(image, str) or not image.strip():
-            raise PodmanExecutionError(
-                "A nonempty execution image is required."
-            )
+            error = "A nonempty execution image is required."
+            enter_error(app_name, error, stage="value_validation")
 
         if network not in {"disabled", "enabled"}:
-            raise PodmanExecutionError(
-                f"Unsupported network policy: {network!r}"
-            )
+            error = f"Unsupported network policy: {network!r}"
+            enter_error(app_name, error, stage="network_validation")
 
         if runtime not in RUNTIME_DEPENDENCY_CONFIG:
-            raise PodmanExecutionError(
-                f"Unsupported dependency runtime: {runtime!r}"
-            )
+            error = f"Unsupported dependency runtime: {runtime!r}"
+            enter_error(app_name, error, stage="value_validation")
 
         config = RUNTIME_DEPENDENCY_CONFIG[runtime]
         if not isinstance(config, dict) or not all(
@@ -63,13 +69,12 @@ class PodmanExecution:
                 "required_path",
             )
         ):
-            raise PodmanExecutionError(
-                f"Incomplete dependency configuration for runtime: {runtime!r}"
-            )
+            error = f"Incomplete dependency configuration for runtime: {runtime!r}"
+            enter_error(app_name, error, stage="value_validation")
 
         self.runtime = runtime
         self.runtime_dependency_config = config
-
+        self.app_name = app_name
         self.image = image
         self.component_dir = Path(component_dir).resolve(strict=True)
         self.component_env = dict(component_env)
@@ -88,40 +93,38 @@ class PodmanExecution:
             dependency_path = Path(dependency_dir).resolve(strict=True)
 
             if not dependency_path.is_dir():
-                raise PodmanExecutionError(
-                    "Dependency environment must be a directory."
-                )
+                error = "Dependency environment must be a directory."
+                enter_error(app_name, error, stage="dependency_execution")
 
             runtime_dir = dependency_path / config["dependency_path"]
             if not runtime_dir.is_dir():
-                raise PodmanExecutionError(
+                error = (
                     "Dependency environment is missing its runtime directory: "
                     f"{config['dependency_path']}"
                 )
+                enter_error(app_name, error, stage="path_validation")
 
             required_path = dependency_path / config["required_path"]
             if not (
                 required_path.is_file()
                 or required_path.is_symlink()
             ):
-                raise PodmanExecutionError(
+                error = (
                     "Dependency environment is missing its required "
                     f"runtime file: {config['required_path']}"
                 )
-
+                enter_error(app_name, error, stage="path_validation")
             self.dependency_dir = dependency_path
 
     @staticmethod
-    def _podman_path() -> str:
+    def _podman_path(app_name: str) -> str:
         """Resolve Podman from a controlled PATH."""
 
         for path in ("/usr/local/bin/podman", "/usr/bin/podman"):
             if os.path.isfile(path) and os.access(path, os.X_OK):
                 return path
-
-        raise PodmanExecutionError(
-            "Podman executable was not found in the supported paths."
-        )
+        error = "Podman executable was not found in the supported paths."
+        enter_error(app_name, error, stage="podman_execution")
 
     def _build_command(
         self,
@@ -129,7 +132,7 @@ class PodmanExecution:
         cwd: Path,
         container_name: str,
     ) -> list[str]:
-        podman = self._podman_path()
+        podman = self._podman_path(self.app_name)
 
         args = [
             podman,
@@ -182,29 +185,16 @@ class PodmanExecution:
         if self.network == "disabled":
             args.extend(["--network", "none"])
 
-        if self.hide_docker_socket:
-            # The container receives no host socket mount.
-            pass
-
         for path in self.writable_paths:
             if path == self.component_dir:
                 continue
-
             try:
                 relative = path.relative_to(self.component_dir)
             except ValueError as exc:
-                raise PodmanExecutionError(
-                    "Writable paths outside the component directory "
-                    "are not supported by the Podman backend."
-                ) from exc
-
-            target = str(Path(self.CONTAINER_WORKDIR) / relative)
-            args.extend(
-                [
-                    "--mount",
-                    f"type=bind,src={path},dst={target},rw",
-                ]
-            )
+                error = ("Writable paths outside the component directory "
+                    "are not supported by the Podman backend. "
+                    f"{exc}")
+                enter_error(self.app_name, error, stage="path_validation")
 
         if self.dependency_dir is not None:
             args.extend(
@@ -263,6 +253,7 @@ class PodmanExecution:
     def _terminate_container(
         podman: str,
         container_name: str,
+        app_name: str,
     ) -> None:
         """Attempt bounded container termination and removal."""
 
@@ -298,7 +289,7 @@ class PodmanExecution:
     ) -> subprocess.CompletedProcess[str]:
         """Run a single command in a fresh container."""
 
-        podman = self._podman_path()
+        podman = self._podman_path(self.app_name)
         container_name = f"kubapp-ci-{uuid.uuid4().hex[:20]}"
 
         args = self._build_command(
@@ -315,7 +306,6 @@ class PodmanExecution:
         launcher_env.update(self.component_env)
 
         start = time.monotonic()
-
         try:
             result = subprocess.run(
                 args,
@@ -327,24 +317,22 @@ class PodmanExecution:
                 check=False,
                 timeout=timeout_seconds,
             )
-
         except subprocess.TimeoutExpired as exc:
-            self._terminate_container(podman, container_name)
-            raise PodmanExecutionError(
-                f"Podman command exceeded its {timeout_seconds}s timeout."
-            ) from exc
+            error = (
+                f"Podman command exceeded its {timeout_seconds}s timeout. {exc}"
+            )
+            enter_error(self.app_name, error, stage="command_valdation")
 
         except OSError as exc:
-            self._terminate_container(podman, container_name)
-            raise PodmanExecutionError(
-                "Unable to launch the Podman execution boundary."
-            ) from exc
+            error = (
+                f"Unable to launch the Podman execution boundary. {exc}"
+            )
+            enter_error(self.app_name, error, stage="command_valdation")
 
         finally:
-            self._terminate_container(podman, container_name)
+            self._terminate_container(podman, container_name, self.app_name)
 
         elapsed = time.monotonic() - start
-
         if result.returncode != 0:
             return subprocess.CompletedProcess(
                 args=list(command),

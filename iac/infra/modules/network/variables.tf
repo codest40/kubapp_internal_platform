@@ -36,7 +36,7 @@ variable "public_subnets" {
 
 variable "private_subnets" {
   description = "Private subnet definitions keyed by stable subnet names"
-  type        = map(object({
+  type = map(object({
     cidr = string
     az   = string
   }))

@@ -3,6 +3,7 @@ import threading
 from pathlib import Path
 
 from ai.client import mcp_entry
+from error_handler import record_pipeline_error
 
 
 RULES_DIR = Path(__file__).resolve().parent / "ai" / "rules"
@@ -15,78 +16,98 @@ RULE_FILES = {
 }
 RECOMMENDATION_PRIORITIES = {"low", "medium", "high"}
 
+def enter_error(app_name, error, fail=True):
+    stage="ai_analysis_entry"
+    record_pipeline_error(app_name=app_name, stage=stage, error=error)
+    if fail:
+        raise RuntimeError(error)
 
 def analyze_data(args):
     """
     Assess a KUBAPP CI artifact before execution or use.
     """
     if not isinstance(args, dict):
-        raise TypeError("Execution context must be a dictionary.")
+        error = ("Execution context must be a dictionary.")
+        enter_error(app_name="general_report", error=error)
 
     if not args:
-        raise ValueError("Execution context cannot be empty.")
+        error = ("Execution context cannot be empty.")
+        enter_error(app_name="general_report", error=error)
 
+    app_name = args.get("app_name", "unknown")
     artifact_type = args.get("artifact_type")
-    if artifact_type not in RULE_FILES:
-        raise ValueError(
-            f"Artifact type {artifact_type} NOT Supported!!"
-        )
     if not isinstance(artifact_type, str):
-        raise ValueError(
+        error = (
             "Execution context must specify an artifact_type."
         )
+        enter_error(app_name=app_name, error=error)
+
+    if artifact_type not in RULE_FILES:
+        error = (
+            f"Artifact type {artifact_type} NOT Supported!!"
+        )
+        enter_error(app_name=app_name, error=error)
 
     rules_filename = RULE_FILES.get(artifact_type)
     if rules_filename is None:
-        raise ValueError(
+        error = (
             f"Unsupported artifact_type: {artifact_type!r}. "
             f"Supported types: {', '.join(RULE_FILES)}."
         )
+        enter_error(app_name=app_name, error=error)
 
     rules_file_path = RULES_DIR / rules_filename
     if not rules_file_path.is_file():
-        raise RuntimeError(
+        error = (
             f"KUBAPP security rules not found: {rules_file_path}"
         )
+        enter_error(app_name=app_name, error=error)
 
     try:
         with rules_file_path.open("r", encoding="utf-8") as rules_file:
             rules = json.load(rules_file)
     except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(
+        error = (
             f"Failed to load KUBAPP security rules: {exc}"
-        ) from exc
+        )
+        enter_error(app_name=app_name, error=error)
+
+    if not isinstance(rules, dict):
+        error = f"Invalid security rules format in {rules_filename}."
+        enter_error(app_name=app_name, error=error)
 
     ruleset_id = rules.get("ruleset_id")
     ruleset_version = rules.get("ruleset_version")
 
     if not isinstance(ruleset_id, str) or not ruleset_id.strip():
-        raise RuntimeError(
+        error = (
             f"Invalid ruleset configuration: ruleset_id is missing "
             f"from {rules_filename}."
         )
+        enter_error(app_name=app_name, error=error)
 
     if (
         not isinstance(ruleset_version, str)
         or not ruleset_version.strip()
     ):
-        raise RuntimeError(
+        error = (
             f"Invalid ruleset configuration: ruleset_version is "
             f"missing from {rules_filename}."
         )
+        enter_error(app_name=app_name, error=error)
 
     if rules.get("artifact_type") != artifact_type:
-        raise RuntimeError(
+        error = (
             f"Ruleset artifact_type does not match the requested "
             f"artifact type {artifact_type!r}."
         )
+        enter_error(app_name=app_name, error=error)
 
     request = {
         "context": args,
         "rules": rules,
     }
 
-    app_name = args.get("app_name")
     try:
         with AI_ASSESSMENT_LOCK:
             print(
@@ -95,17 +116,19 @@ def analyze_data(args):
             )
             result = mcp_entry(request)
             print(f"✅ AI_ASSESSMENT Completed for {app_name}")
-    except Exception as exc:
-        raise RuntimeError(
+    except Exception:
+        error = (
             "KUBAPP security assessment failed. "
-            f"The {app_name} {artifact_type} must not proceed. "
-            f"Reason: {exc}"
-        ) from exc
+            f"Error Reraised."
+        )
+        enter_error(app_name=app_name, error=error, fail=False)
+        raise
 
     if not isinstance(result, dict):
-        raise RuntimeError(
+        error = (
             "Invalid assessment response: expected a dictionary."
         )
+        enter_error(app_name=app_name, error=error)
 
     decision = result.get("decision")
     reason = result.get("reason")
@@ -113,14 +136,16 @@ def analyze_data(args):
     recommendations = result.get("recommendations")
 
     if type(decision) is not int or decision not in (0, 1):
-        raise RuntimeError(
+        error = (
             "Invalid assessment response: decision must be 0 or 1."
         )
+        enter_error(app_name=app_name, error=error)
 
     if not isinstance(reason, str) or not reason.strip():
-        raise RuntimeError(
+        error = (
             "Invalid assessment response: reason is required."
         )
+        enter_error(app_name=app_name, error=error)
 
     if (
         not isinstance(evidence, list)
@@ -129,23 +154,26 @@ def analyze_data(args):
             for item in evidence
         )
     ):
-        raise RuntimeError(
+        error = (
             "Invalid assessment response: evidence must be "
             "a list of non-empty strings."
         )
+        enter_error(app_name=app_name, error=error)
 
     if not isinstance(recommendations, list):
-        raise RuntimeError(
+        error = (
             "Invalid assessment response: recommendations must "
             "be a list."
         )
+        enter_error(app_name=app_name, error=error)
 
     for index, recommendation in enumerate(recommendations):
         if not isinstance(recommendation, dict):
-            raise RuntimeError(
+            error = (
                 "Invalid assessment response: recommendation "
                 f"{index} must be a dictionary."
             )
+            enter_error(app_name=app_name, error=error)
 
         priority = recommendation.get("priority")
         action = recommendation.get("action")
@@ -155,22 +183,25 @@ def analyze_data(args):
             not isinstance(priority, str)
             or priority not in RECOMMENDATION_PRIORITIES
         ):
-            raise RuntimeError(
+            error = (
                 "Invalid assessment response: recommendation "
                 f"{index} has an invalid priority."
             )
+            enter_error(app_name=app_name, error=error)
 
         if not isinstance(action, str) or not action.strip():
-            raise RuntimeError(
+            error = (
                 "Invalid assessment response: recommendation "
                 f"{index} requires a non-empty action."
             )
+            enter_error(app_name=app_name, error=error)
 
         if not isinstance(rationale, str) or not rationale.strip():
-            raise RuntimeError(
+            error = (
                 "Invalid assessment response: recommendation "
                 f"{index} requires a non-empty rationale."
             )
+            enter_error(app_name=app_name, error=error)
 
     return {
         "ruleset_id": ruleset_id,

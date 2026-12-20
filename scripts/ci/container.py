@@ -1,49 +1,107 @@
 import subprocess
 import time
 import requests
+from error_handler import record_pipeline_error
 
+
+def enter_error(app_name, error):
+    stage="container_test"
+    record_pipeline_error(app_name=app_name, stage=stage, error=error)
+    raise RuntimeError(error)
 
 class ContainerManager:
 
+    def __init__(self, app_name=None):
+        self.app_name=app_name
+
     def validate(self, value, message):
         if not value:
-            raise RuntimeError(message)
+            enter_error(self.app_name, message)
 
     def start_container(
         self,
         image,
-        container_name,
         app_port,
-        host_port,
     ):
+        container_name=self.app_name
+
         self.validate(image, "Image name is required to start container")
         self.validate(
             container_name,
             "Container name is required to start container",
         )
-        self.validate(app_port, "Application port is required to start container")
-        self.validate(host_port, "Host port is required to start container")
-
-        subprocess.run(
-            [
-                "docker",
-                "run",
-                "-e",
-                "CI=true",
-                "-d",
-                "--name",
-                container_name,
-                "-p",
-                f"{host_port}:{app_port}",
-                image,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
+        self.validate(
+            app_port,
+            "Application port is required to start container",
         )
 
-        print(f"Container started successfully: {container_name}")
-        return container_name
+        try:
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-e",
+                    "CI=true",
+                    "-d",
+                    "--name",
+                    container_name,
+                    "-p",
+                    str(app_port),
+                    image,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired as exc:
+            error = f"Docker container creation timed out. {exc}"
+            enter_error(self.app_name, error)
+        except subprocess.CalledProcessError as exc:
+            error = (
+                f"Docker failed to create container {container_name}. "
+                f"{exc.stderr}"
+            )
+            enter_error(self.app_name, error)
+        except OSError as exc:
+            error = f"Unable to execute Docker. {exc}"
+            enter_error(self.app_name, error)
+
+        try:
+            result = subprocess.run(
+                [
+                    "docker",
+                    "port",
+                    container_name,
+                    f"{app_port}/tcp",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+            port_mapping = result.stdout.strip().splitlines()
+            if not port_mapping:
+                raise ValueError(
+                    f"Unable to retrieve allocated host port for {container_name}"
+                )
+            host_port = int(port_mapping[0].rsplit(":", 1)[-1])
+
+        except subprocess.TimeoutExpired as exc:
+            error = f"Docker port retrieval timed out. {exc}"
+            enter_error(self.app_name, error)
+        except subprocess.CalledProcessError as exc:
+            error = f"Unable to retrieve Docker port mapping. {exc.stderr}"
+            enter_error(self.app_name, error)
+        except (OSError, ValueError) as exc:
+            error = f"Unable to retrieve allocated host port. {exc}"
+            enter_error(self.app_name, error)
+        print(
+            f"Container started successfully: {container_name} "
+            f"(host port: {host_port}, app port: {app_port})"
+        )
+        return container_name, host_port
 
     def test_container(
         self,
@@ -93,19 +151,28 @@ class ContainerManager:
                 if attempt < retries:
                     time.sleep(delay)
             else:
-                app_log = subprocess.run(
-                    ["docker", "logs", container],
-                    capture_output=True,
-                    text=True,
-                )
+                msg=""
+                try:
+                    app_log = subprocess.run(
+                        ["docker", "logs", container],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                    msg = (
+                        f"[{container}] log errors:\n{app_log.stderr}"
+                        if app_log.stderr
+                        else "No Docker log errors available."
+                    )
 
-                print(f"[{container}] logs:\n{app_log.stdout}")
-                if app_log.stderr:
-                    print(f"[{container}] log errors:\n{app_log.stderr}")
+                except Exception as exc:
+                    msg = f"Docker app Log collection Failed. {exc}"
 
-                raise RuntimeError(
-                    f"Application health check failed: {url}"
+                error = (
+                     f"Application health check failed: {url}\n "
+                     f"[{container} Logs]: {msg}"
                 )
+                enter_error(self.app_name, error)
 
         return True
 
@@ -115,13 +182,17 @@ class ContainerManager:
             "Container name is required to stop container",
         )
 
-        subprocess.run(
-            ["docker", "stop", container],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
+        try:
+            subprocess.run(
+                ["docker", "stop", container],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except Exception as exc:
+            error = f"[{container}] Stop attempt failed. {exc}"
+            enter_error(self.app_name, error)
         print(f"Container stopped successfully: {container}")
         return container
 
@@ -131,12 +202,17 @@ class ContainerManager:
             "Container name is required to remove container",
         )
 
-        subprocess.run(
-            ["docker", "rm", container],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        try:
+            subprocess.run(
+                ["docker", "rm", container],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        except Exception as exc:
+            error = f"[{container}] Remove attempt failed. {exc}"
+            enter_error(self.app_name, error)
 
         print(f"Container removed successfully: {container}")
         return container

@@ -55,7 +55,21 @@ This approach improves throughput while aiming to prevent cross-component interf
 
 AI assessment remains a serialized operation within this concurrent workflow, so components may wait for assessment access even when their builds are otherwise running concurrently.
 
-### 5. Container Health Verification Before Publication
+### 5. Static Code Analysis and Quality Gate Enforcement
+
+KUBAPP CI integrates SonarQube to perform centralized static analysis of application source code. This extends security validation beyond dependency vulnerability checks by examining application code for potential bugs, security-sensitive patterns, and maintainability issues.
+
+SonarQube analysis is managed by KUBAPP rather than relying entirely on developer-supplied scripts. The integration supports runtime-specific source analysis while keeping scanner execution and result evaluation within the shared CI workflow.
+
+After submitting an analysis report, KUBAPP waits for SonarQube to complete server-side processing and retrieves the project's Quality Gate result. A failed Quality Gate prevents the affected component from progressing through the normal CI workflow.
+
+Quality Profiles determine which analysis rules are active, while Quality Gates define the conditions that determine whether an analysis passes or fails. This separation allows analysis policies and delivery requirements to be managed independently.
+
+Security hotspots require particular attention because they represent security-sensitive code that needs human assessment rather than automatically confirmed vulnerabilities. Quality Gate conditions can require these hotspots to be reviewed before a component passes CI.
+
+This integration gives KUBAPP a centralized mechanism for enforcing source-code quality and security requirements across application components. The trade-off is additional analysis time, dependence on the SonarQube service, and the need to maintain appropriate quality profiles and gate conditions as application requirements evolve.
+
+### 6. Container Health Verification Before Publication
 
 A successful image build does not necessarily mean the application inside the image will run correctly. KUBAPP CI therefore starts the built application container and tests its configured health endpoints before publishing the image.
 
@@ -63,7 +77,7 @@ This acts as the final application validation stage. If the container fails to s
 
 The trade-off is additional execution time and resource consumption in exchange for greater confidence that published images contain applications that start and respond as expected.
 
-### 6. Developer Flexibility and Configuration Requirements
+### 7. Developer Flexibility and Configuration Requirements
 
 KUBAPP is intended to be an open-ended platform that accommodates different applications and development preferences. Developers can supply application-specific CI commands and scripts to define requirements such as linting, application-specific security analysis, and unit testing.
 
@@ -73,7 +87,7 @@ This establishes a consistent configuration contract while allowing flexibility 
 
 **The goal is to give developers meaningful freedom without making platform security optional.**
 
-### 7. Failure Handling and Security Gates
+### 8. Failure Handling and Security Gates
 
 KUBAPP CI uses security and validation gates throughout the workflow so that individual stages can enforce their requirements before allowing processing to continue.
 
@@ -81,7 +95,7 @@ The `STRICT_MODE` and `FAIL_MODE` settings control different aspects of failure 
 
 This allows users to choose how the workflow responds when one component fails while others may still succeed. The trade-off is additional configuration complexity and the need to maintain clear failure semantics without allowing required security checks to be bypassed.
 
-### 8. Runtime Extensibility and Responsibility Separation
+### 9. Runtime Extensibility and Responsibility Separation
 
 Each runtime handler manages the application-specific execution and checks required by its runtime. Shared CI responsibilities remain centralized, including dependency security management, image building, image inspection, container health verification, and delivery-result generation.
 
@@ -89,7 +103,7 @@ This separation is intended to make future runtime support easier to implement w
 
 The trade-off is that each additional runtime still requires a compatible handler and dependency-management implementation that integrates correctly with KUBAPP's existing execution and security boundaries.
 
-### 9. Cost-Conscious Engineering and Open-Source Tools
+### 10. Cost-Conscious Engineering and Open-Source Tools
 
 Cost-effectiveness is a core design consideration throughout KUBAPP. The platform favors available free resources and open-source technologies wherever they can meet its functional, security, and operational requirements.
 
@@ -101,7 +115,7 @@ These constraints influence implementation choices, but they do not prevent KUBA
 
 The trade-off is that constrained infrastructure can limit computing capacity and shift more responsibility for configuration, maintenance, security, and troubleshooting onto KUBAPP. The goal is not simply to choose the cheapest option, but to build a practical platform that remains useful within modest resource limits and can benefit from additional capacity when available.
 
-### 10. CI Results and Downstream Integration
+### 11. CI Results and Downstream Integration
 
 KUBAPP CI writes successful build information to `gitops/state/final_ci_data.json`. Downstream workflows and platform sections consume this information, including application names, application directories, and image references required for subsequent delivery and deployment operations.
 
@@ -129,6 +143,10 @@ Application Source
         v
  Dependency Preparation
  and Security Checks
+        |
+        v
+ SonarQube Source Analysis
+ and Quality Gate Evaluation
         |
         v
  AI-Assisted Assessment
@@ -159,6 +177,3 @@ The exact execution path depends on the application's runtime and configuration.
 
 See [`COMPONENTS.md`](COMPONENTS.md) for an overview of CI components and their responsibilities. Additional documentation under [`docs/`](docs/) covers individual scripts, configuration inputs, execution behavior, dependencies, and failure handling.
 
-## Continuous Improvement
-
-KUBAPP CI is intended to evolve through practical improvements to its security controls, architecture, resource efficiency, developer experience, and execution workflow. Suggestions for better approaches are welcome, provided they strengthen the platform without introducing unnecessary complexity or compromising its core design priorities.
