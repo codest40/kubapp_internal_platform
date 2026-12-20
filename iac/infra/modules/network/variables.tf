@@ -19,9 +19,14 @@ variable "vpc_flow_log_arn" {
   type        = string
 }
 
-variable "azs" {
-  description = "List of availability zones"
+variable "public_azs" {
+  description = "Availability Zone mapping for public subnets"
   type        = list(string)
+}
+
+variable "private_azs" {
+  description = "Unique Availability Zones derived from private subnet definitions"
+  type        = set(string)
 }
 
 variable "public_subnets" {
@@ -30,21 +35,19 @@ variable "public_subnets" {
 }
 
 variable "private_subnets" {
-  description = "CIDR blocks for private subnets"
-  type        = list(string)
+  description = "Private subnet definitions keyed by stable subnet names"
+  type        = map(object({
+    cidr = string
+    az   = string
+  }))
 }
 
-variable "private_subnet_azs" {
-  description = "Availability Zone mapping for private subnets"
-  type        = list(string)
-}
-
-variable "rds_proxy_private_subnet_indices" {
+variable "rds_proxy_private_subnet_list" {
   description = "Private subnet indices selected for RDS Proxy, one per AZ"
   type        = list(number)
 }
 
-variable "workload_private_subnet_indices" {
+variable "workload_private_subnet_list" {
   description = "Private subnet indices reserved for eks workloads"
   type        = list(number)
 }

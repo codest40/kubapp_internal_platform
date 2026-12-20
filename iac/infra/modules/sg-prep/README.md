@@ -12,10 +12,10 @@ This module prepares the desired security model and passes it to the `security/`
 
 | Security Group                | Purpose                                            |
 | ----------------------------- | -------------------------------------------------- |
-| Ingress / External Traffic    | Controls traffic entering KUBAPP                   |
+| Non-EKS / External Traffic    | Controls traffic that might enter KUBAPP                   |
 | EC2 Application Workloads     | Controls network access to EC2-based workloads     |
 | Fargate Application Workloads | Controls network access to Fargate-based workloads |
-| Application Cache             | Controls access to application cache services      |
+| Application Dbaccess          | Controls access to application db proxy services      |
 
 Example:
 
@@ -60,9 +60,8 @@ Custom security group definitions can also be supplied when an application requi
 | ----------------------------------------------- | ------------------------------------ |
 | `from_port_ec2_app` / `to_port_ec2_app`         | EC2 application port                 |
 | `from_port_fargate_app` / `to_port_fargate_app` | Fargate application port             |
-| `from_port_cache_app` / `to_port_cache_app`     | Cache port                           |
+| `from_port_dbaccess` / `to_port_dbaccess`       | DbAccess port                           |
 | `custom_sg_definitions`                         | Additional or custom security groups |
-| `private_subnets_cidr`                          | Private subnet network ranges        |
 | `tags`                                          | Common resource tags                 |
 
 ## Outputs

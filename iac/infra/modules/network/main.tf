@@ -106,13 +106,13 @@ resource "aws_subnet" "public" {
   count                   = length(var.public_subnets)
   vpc_id                  = aws_vpc.main.id
   cidr_block              = var.public_subnets[count.index]
-  availability_zone       = var.azs[count.index]
+  availability_zone       = var.public_azs[count.index]
   map_public_ip_on_launch = false
   tags = merge(var.tags, {
     Name          = "${var.name}-public-${count.index}"
     resource-type = "subnet"
     subnet-type   = "public"
-    az            = var.azs[count.index]
+    az            = var.public_azs[count.index]
     routing       = "internet-facing"
 
     # EKS REQUIRED
@@ -125,15 +125,15 @@ resource "aws_subnet" "public" {
 # Private Subnets
 ############################################
 resource "aws_subnet" "private" {
-  count             = length(var.private_subnets)
+  for_each          = var.private_subnets
   vpc_id            = aws_vpc.main.id
-  cidr_block        = var.private_subnets[count.index]
-  availability_zone = var.private_subnet_azs[count.index]
+  cidr_block        = each.value.cidr
+  availability_zone = each.value.az
   tags = merge(var.tags, {
-    Name                                = "${var.name}-private-${count.index}"
+    Name                                = "${var.name}-private-${each.key}"
     resource-type                       = "subnet"
     subnet-type                         = "private"
-    az                                  = var.private_subnet_azs[count.index]
+    az                                  = each.value.az
     routing                             = "nat"
     "kubernetes.io/cluster/${var.name}" = "shared"
     "kubernetes.io/role/internal-elb"   = "1"
@@ -144,10 +144,8 @@ resource "aws_subnet" "private" {
 # Elastic IP for NAT
 ############################################
 resource "aws_eip" "nat" {
-  for_each = toset(var.azs)
-
+  for_each = var.private_azs
   domain = "vpc"
-
   tags = merge(var.tags, {
     Name          = "${var.name}-nat-eip-${each.key}"
     resource-type = "eip"
@@ -159,12 +157,11 @@ resource "aws_eip" "nat" {
 # NAT Gateway (Multl NAT - per design)
 ############################################
 resource "aws_nat_gateway" "nat" {
-  for_each = toset(var.azs)
+  for_each = var.private_azs
 
   allocation_id = aws_eip.nat[each.key].id
-
   subnet_id = aws_subnet.public[
-    index(var.azs, each.key)
+    index(var.public_azs, each.key)
   ].id
 
   tags = merge(var.tags, {
@@ -172,7 +169,6 @@ resource "aws_nat_gateway" "nat" {
     resource-type = "nat-gateway"
     az            = each.key
   })
-
   depends_on = [aws_internet_gateway.igw]
 }
 
@@ -206,10 +202,9 @@ resource "aws_route_table_association" "public" {
 # Private Route Table
 ############################################
 resource "aws_route_table" "private" {
-  for_each = toset(var.azs)
+  for_each = var.private_azs
 
   vpc_id = aws_vpc.main.id
-
   route {
     cidr_block     = "0.0.0.0/0"
     nat_gateway_id = aws_nat_gateway.nat[each.key].id
@@ -226,10 +221,8 @@ resource "aws_route_table" "private" {
 # Private Route Table Association
 ############################################
 resource "aws_route_table_association" "private" {
-  count     = length(var.private_subnets)
-  subnet_id = aws_subnet.private[count.index].id
-  route_table_id = aws_route_table.private[
-    var.private_subnet_azs[count.index]
-  ].id
+  for_each     = var.private_subnets
+  subnet_id = aws_subnet.private[each.key].id
+  route_table_id = aws_route_table.private[each.value.az].id
 }
 

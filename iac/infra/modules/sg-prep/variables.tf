@@ -4,11 +4,6 @@ variable "vpc_cidr" {
   default     = "10.0.0.0/16"
 }
 
-variable "private_subnets_cidr" {
-  description = "Cidr to limit alb egress"
-  type        = list(any)
-}
-
 variable "from_port_ec2_app" {
   type = number
 }

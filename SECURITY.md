@@ -163,6 +163,7 @@ Security controls include:
 * Kubernetes manifest validation
 * container image scanning
 * controlled image generation
+* static source-code analysis and Quality Gate enforcement through SonarQube
 
 Build artifacts remain traceable to their source commit.
 
@@ -188,7 +189,30 @@ Secrets are injected at runtime rather than incorporated into container
 images.
 
 ---
+### AI-Assisted Security Assessment
 
+KUBAPP uses AI-assisted security assessment as an additional validation layer for developer-supplied executable inputs. Through its MCP integration, the platform supports configurable assessment providers, including Ollama, OpenAI, and Google's Gemini API.
+
+Applicable developer-supplied test scripts, commands, modules, and other executable artifacts are analyzed to identify potentially unsafe operations and security concerns.
+
+Each assessment returns a decision value (`0` or `1`) alongside its reasoning. KUBAPP evaluates the returned decision and retains full authority over whether the assessed inputs may proceed through the CI workflow.
+
+AI assessment does not independently authorize execution or replace KUBAPP's command policies and execution restrictions. It provides an additional analysis layer to help identify risks that static validation may not adequately capture.
+
+---
+### SonarQube Static Source-Code Analysis
+
+KUBAPP integrates SonarQube to perform centralized static analysis of application source code. This provides visibility into potential code defects, security-sensitive patterns, and maintainability issues across supported application runtimes.
+
+Unlike developer-defined application tests, SonarQube analysis is managed by KUBAPP as part of its shared CI responsibilities. This provides a platform-level source-analysis mechanism without depending on developers supplying their own static analysis configuration or tests.
+
+Following analysis submission, KUBAPP waits for SonarQube to complete server-side processing and retrieves the associated Quality Gate result. Components whose Quality Gate evaluation fails are prevented from progressing through the normal CI workflow.
+
+Quality Profiles determine the active analysis rules, while Quality Gates define the conditions required for successful analysis. Security hotspots may also require human review, depending on the configured gate conditions.
+
+SonarQube therefore provides an additional source-code security and quality enforcement layer alongside dependency auditing, AI-assisted assessment, and restricted application testing.
+
+---
 ## Terraform Security
 
 Terraform state is treated as sensitive infrastructure data.
@@ -387,8 +411,14 @@ entire platform.
 
 ### CI/CD
 
+* [ ] Developer-supplied commands are validated against execution policies
+* [ ] AI-assisted security assessment is enabled where applicable
+* [ ] AI assessment decisions are evaluated by KUBAPP
+* [ ] SonarQube source analysis is enabled where configured
+* [ ] SonarQube Quality Gate results are enforced
+* [ ] Security hotspots are reviewed according to configured gate requirements
 * [ ] Dependencies are checked
-* [ ] AI analysis Security scans are enabled
+* [ ] Application-specific security checks and tests are executed
 * [ ] Container images are scanned
 * [ ] Production changes are controlled
 * [ ] Build artifacts are traceable to source commits

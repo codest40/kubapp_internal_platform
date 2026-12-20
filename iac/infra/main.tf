@@ -19,14 +19,14 @@ module "network" {
   name         = local.name_prefix
   cluster_name = local.cluster_name
   vpc_cidr     = local.vpc_cidr
-  azs          = local.azs
+  private_azs  = local.private_azs
+  public_azs   = local.public_azs
 
   public_subnets     = local.public_subnets
   private_subnets    = local.private_subnets
-  private_subnet_azs = local.private_subnet_azs
 
-  workload_private_subnet_indices  = local.workload_private_subnet_indices
-  rds_proxy_private_subnet_indices = local.rds_proxy_private_subnet_indices
+  workload_private_subnet_list  = local.workload_private_subnet_list
+  rds_proxy_private_subnet_list = local.rds_proxy_private_subnet_list
 
   vpc_flow_log_arn = module.logging.log_group_arns["vpc_flow_log"]
   tags = merge(local.common_tags, {
@@ -52,7 +52,6 @@ module "sg_prep" {
   from_port_db_access = 5432
   to_port_db_access   = 5432
 
-  private_subnets_cidr  = local.private_subnets_cidr
   custom_sg_definitions = {}
 
   tags = local.common_tags
@@ -200,7 +199,6 @@ module "efs" {
     resource-type = "efs"
     layer         = "storage"
   })
-  #efs_access_points = local.efs_access_points
 }
 
 ############################################

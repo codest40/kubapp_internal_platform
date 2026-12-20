@@ -8,16 +8,16 @@ output "public_subnet_ids" {
 
 output "workload_private_subnet_ids" {
   value = [
-    for index in var.workload_private_subnet_indices :
-    aws_subnet.private[index].id
+    for key in var.workload_private_subnet_list :
+    aws_subnet.private[key].id
   ]
 }
 
 output "rds_proxy_private_subnet_ids" {
   description = "Private subnets selected for RDS Proxy across Availability Zones"
   value = [
-    for index in var.rds_proxy_private_subnet_indices :
-    aws_subnet.private[index].id
+    for key in var.rds_proxy_private_subnet_list :
+    aws_subnet.private[key].id
   ]
 }
 
@@ -30,7 +30,7 @@ output "nat_public_ip" {
 
 output "private_route_table_ids" {
   value = [
-    for az in var.azs : aws_route_table.private[az].id
+    for az in sort(tolist(var.private_azs)) : aws_route_table.private[az].id
   ]
 }
 
