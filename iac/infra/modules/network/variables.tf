@@ -44,12 +44,12 @@ variable "private_subnets" {
 
 variable "rds_proxy_private_subnet_list" {
   description = "Private subnet indices selected for RDS Proxy, one per AZ"
-  type        = list(number)
+  type        = list(string)
 }
 
 variable "workload_private_subnet_list" {
   description = "Private subnet indices reserved for eks workloads"
-  type        = list(number)
+  type        = list(string)
 }
 
 variable "tags" {
