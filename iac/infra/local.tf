@@ -96,7 +96,7 @@ locals {
   }
 
   base_node_config = {
-    node_instance_type    = "t3.large"
+    node_instance_type    = "m5.large"
     node_desired_capacity = 2
     node_min_capacity     = 1
     node_max_capacity     = 3
