@@ -45,8 +45,9 @@
 
 ## 5. Image Building, Validation, and Publication
 
-- `app_validator.py` handles image tagging, inspection, registry authentication, and image publication.
-- `container.py` starts built application containers, tests configured HTTP health-check endpoints, and collects logs when checks fail.
+- `container_runner.py` starts built application containers, tests configured HTTP health-check endpoints, and collects logs when checks fail.
+- `container_validator.py` handles image tagging, inspection.
+- `container_finalizer` registry authentication, and image publication.
 - `dependency_abstractor.py` coordinates these operations and records successful application results for downstream workflows.
 
 ## 6. Overall Execution Flow
