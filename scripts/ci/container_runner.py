@@ -18,11 +18,7 @@ class ContainerManager:
         if not value:
             enter_error(self.app_name, message)
 
-    def start_container(
-        self,
-        image,
-        app_port,
-    ):
+    def start_container(self, image, app_port):
         container_name=self.app_name
 
         self.validate(image, "Image name is required to start container")
@@ -128,7 +124,6 @@ class ContainerManager:
             for attempt in range(1, retries + 1):
                 try:
                     response = requests.get(url, timeout=5)
-
                     if response.status_code == expected_status:
                         print(
                             f"Application health check passed: {url} "
@@ -160,9 +155,9 @@ class ContainerManager:
                         timeout=10,
                     )
                     msg = (
-                        f"[{container}] log errors:\n{app_log.stderr}"
-                        if app_log.stderr
-                        else "No Docker log errors available."
+                        f"[{container}] {app_log.stdout}\n{app_log.stderr}"
+                        if app_log.stdout or app_log.stderr
+                        else "No Docker logs available."
                     )
 
                 except Exception as exc:
@@ -204,7 +199,7 @@ class ContainerManager:
 
         try:
             subprocess.run(
-                ["docker", "rm", container],
+                ["docker", "rm", "-f", container],
                 check=True,
                 capture_output=True,
                 text=True,

@@ -7,7 +7,8 @@ from pathlib import Path
 
 import reuse
 from container_validator import ValidateContainer
-from container import ContainerManager
+from container_runner import ContainerManager
+from container_finalizer import ImageManager
 from detect_runtime import get_runtime_handler
 from validate import validate_apps
 from manage_env import prepare_component_environment
@@ -101,7 +102,6 @@ def build_component(app_dir, component):
     app_dir = Path(app_dir).resolve()
     app_name = component["app"]
     component_dir = Path(component["component_dir"]).resolve()
-
     try:
         runtime = component["runtime"]
         if runtime not in RUNTIME_LIST:
@@ -211,9 +211,6 @@ def build_component(app_dir, component):
             finally:
                 container_manager.remove_container(container)
 
-        validator.authenticate(username=DOCKER_USER, password=DOCKER_PASS)
-        validator.push(image_tag)
-
         app_result = {
             "image": str(image_tag),
             "path": str(component_dir.relative_to(PROJECT_ROOT)),
@@ -248,7 +245,6 @@ def start_app_build(classified_apps):
     if not tasks:
         print("No components available for CI execution")
         return False
-
     print(
         f"Starting CI for {len(tasks)} components "
         f"with a maximum of {MAX_WORKERS} concurrent workers"
@@ -288,7 +284,6 @@ def start_app_build(classified_apps):
                 print(f"[{app_name}] Result: FAILED")
 
     successful_components = len(ALL_APPS)
-
     print(
         f"Component CI execution finished. "
         f"Successful component results recorded: "
@@ -298,10 +293,10 @@ def start_app_build(classified_apps):
     if failed_apps:
         reuse.BIG_LINE("#")
         print("Failed applications:")
+        reuse.BIG_LINE("-")
         for app_name in failed_apps:
             print(f"  - {app_name}")
         reuse.BIG_LINE("#")
-
     return signal
 
 
@@ -333,6 +328,24 @@ def validation_gate(validation_result):
         )
     return True
 
+def publish_images():
+    if not ALL_APPS:
+        print("No successful component images available for publishing.")
+        return False
+    try:
+        publisher = ImageManager(app_name="image_publisher")
+        publisher.authenticate(username=DOCKER_USER, password=DOCKER_PASS)
+        for app_name, app_data in ALL_APPS.items():
+            image = app_data.get("image")
+            if not image:
+                raise RuntimeError(f"No image tag recorded for {app_name}")
+            publisher.app_name = app_name
+            publisher.push(image)
+        print(f"Successfully published {len(ALL_APPS)} component images.")
+        return True
+    except Exception as exc:
+        print(f"Image publishing failed: {exc}")
+        return False
 
 def save_data():
     if not ALL_APPS:
@@ -353,11 +366,7 @@ def save_data():
     }
 
     try:
-        output_file.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
+        output_file.parent.mkdir(parents=True, exist_ok=True)
         temporary_file = output_file.with_suffix(
             output_file.suffix + ".tmp"
         )
@@ -368,10 +377,8 @@ def save_data():
         )
 
         temporary_file.replace(output_file)
-
         print(f"Final CI data saved to {output_file}")
         return True
-
     except (OSError, TypeError, ValueError) as exc:
         print(f"Failed to save final CI data: {exc}")
         return False
@@ -399,9 +406,13 @@ def main():
         run_sonarqube_cleanup(classified_apps, ALL_APPS)
 
         if not build_signal and FAIL_MODE:
-            print("One or more application builds failed.")
+            print(
+                "FAIL_MODE is enabled. At least one component failed; "
+                "no images will be published."
+            )
             return 1
-
+        if not publish_images():
+            return 1
         if not save_data():
             return 1
         print("CI workflow completed successfully.")
