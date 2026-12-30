@@ -27,7 +27,6 @@ ci_commands:
 extra_ci_config:
   healthcheck:
     app_port: 8000
-    host_port: 8000
     endpoints:
       - /health
     expected_status: 200

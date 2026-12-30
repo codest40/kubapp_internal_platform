@@ -1,0 +1,57 @@
+runtime: python     #1  Required
+
+file_paths:         #2 Optional #kubapp defaults to root dir search if not defined
+  manifest_files:
+    - config/requirements.txt
+    - pyproject.toml
+  docker_file: somewhere/app/mydir/Dockerfile
+  kubapp_file: kubapp.yml
+  secret_file: app_secrets/kubapp/secrets.yml
+
+use_script: true    #3 Required if true but generally Optional
+ci_scripts:
+    - scripts/ci.py
+    - scripts/security/lint/ci.py
+    - test.sh
+
+ci_commands:        #3 Optional whether use_script=true or false
+  lint:
+    - python
+    - -m
+    - ruff
+    - check
+    - .
+
+  security: # Optional: app-related sevurity chevks only. Kubapp owns dependency security analysis
+    - python
+    - -m
+    - bandit
+    - -r
+    - app
+    - job_search
+    - routes
+    - services
+    - -ll
+
+  test: #Optional
+    - python
+    - -m
+    - pytest
+
+
+extra_ci_commands:    #3 Optional
+    - config/post-test.sh
+    - scripts/app-related-security-analysis-only.py   # Kubapp ones dependency vulnerability checks
+
+security_env:       #4 Optional
+  - NVD_API_KEY
+  - TEST_DB_PASSWORD
+  - TEST_DB_USER
+  - TEST_DB_URL
+
+extra_ci_config:  #5 Required (app container must be tested after build)
+  healthcheck:
+    app_port: 8080
+    endpoints:
+      - /health
+    expected_status: 200

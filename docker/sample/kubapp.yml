@@ -1,0 +1,32 @@
+service:
+  name: sample_name   #if not supplied, default (dir name) will be used
+  compute: ec2
+  dbAccess: true
+
+app:
+  port: 8080
+  appUser: sample_user
+  healthPath: /health/
+  livePath: /live/
+  basePath: /
+
+deploy:
+  env: dev
+  containerUid: 10006
+
+storage:
+  volumes:
+    - name: sample-vol
+      emptyDir: {}
+
+  volumeMounts:
+    - name: sample-vol
+      mountPath: /tmp
+
+features:
+  topVolume:
+    enabled: true
+  tmp:
+    enabled: true
+  serviceMonitor:
+    enabled: false
