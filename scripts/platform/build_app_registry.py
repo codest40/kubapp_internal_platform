@@ -632,12 +632,12 @@ def main():
         exist_ok=True,
     )
 
+    desired_services = set()
     if not apps:
         success = True
         print("No applications found in CI manifest")
     else:
       futures = {}
-      desired_services = set()
 
       with ThreadPoolExecutor(
           max_workers=min(
