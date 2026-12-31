@@ -512,22 +512,22 @@ def write_registry(registry_dir, app_name, registry):
 def build_app_endpoints(root, apps):
     if not DOMAIN:
         raise ValueError("DOMAIN is not set")
+
     domain = DOMAIN.strip()
+
     if not domain:
         raise ValueError("DOMAIN cannot be empty")
 
     if "://" in domain:
         domain = domain.split("://", 1)[1].rstrip("/")
 
-    endpoints_file = (
-        root
-        / "sys_monitor"
-        / "backend"
-        / "state"
-        / "app_endpoints.json"
-    )
+    endpoints_files = [
+        root / "sys_monitor" / "backend" / "state" / "app_endpoints.json",
+        root / "gitops" / "state" / "endpoints" / "app_endpoints.json",
+    ]
 
     app_endpoints = {}
+
     for app_name, app in apps.items():
         platform = load_platform_config(
             app_name,
@@ -552,12 +552,17 @@ def build_app_endpoints(root, apps):
         )
 
         base_url = f"https://{service_name}.{domain}"
+
         readiness_path = get_health_path(
-            app, platform, "healthPath",
+            app,
+            platform,
+            "healthPath",
         )
 
         live_path = get_health_path(
-            app, platform, "livePath"
+            app,
+            platform,
+            "livePath",
         )
 
         app_endpoints[service_name] = {
@@ -570,30 +575,27 @@ def build_app_endpoints(root, apps):
             ),
         }
 
-    endpoints_file.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
     data = {
         "env": ENV,
-        "updated_at": datetime.now().astimezone().isoformat(),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
         "apps": app_endpoints,
     }
 
-    with endpoints_file.open("w") as file:
-        json.dump(
-            data,
-            file,
-            indent=2,
-        )
-        file.write("\n")
+    for endpoints_file in endpoints_files:
+        endpoints_file.parent.mkdir(parents=True, exist_ok=True)
+        with endpoints_file.open("w") as file:
+            json.dump(
+                data,
+                file,
+                indent=2,
+            )
+            file.write("\n")
 
-    print(
-        f"[PLATFORM] Application endpoints written: "
-        f"{endpoints_file}"
-    )
-    return endpoints_file
+        print(
+            f"[PLATFORM] Application endpoints written: "
+            f"{endpoints_file}"
+        )
+    return endpoints_files
 
 def reconcile_app_registry(registry_dir, desired_apps):
     """
