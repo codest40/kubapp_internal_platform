@@ -34,6 +34,7 @@ $RECYCLE.BIN/
 ##### ENVIRONMENT FILES AND SECRETS
 .env
 .env.*
+*.env
 !.env.example
 *.key
 *.pem
