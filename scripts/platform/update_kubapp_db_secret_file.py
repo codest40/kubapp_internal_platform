@@ -124,13 +124,11 @@ def main():
     print("======================================")
 
     host = os.environ.get("DB_HOST", "").strip()
-
     if not host:
         print("⚠️ Database endpoint is empty")
         print("Marking database as inactive")
 
         update_secret("inactive")
-
         print("✅ Database secret marked inactive")
         return
 

@@ -1,13 +1,15 @@
 import os
 import json
 from pathlib import Path
-from datetime import datetime
+import shutil
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import yaml
 import reuse
 
 
+DOMAIN = os.getenv("DOMAIN")
 REGISTRY = os.getenv("REGISTRY")
 MANIFEST = os.getenv("MANIFEST")
 ENV = os.getenv("ENV")
@@ -19,12 +21,12 @@ def line():
 def require_env():
     if not ENV:
         raise ValueError("ENV is not set")
-
     if not MANIFEST:
         raise ValueError("MANIFEST is not set")
-
     if not REGISTRY:
         raise ValueError("REGISTRY is not set")
+    if not DOMAIN:
+        raise ValueError("DOMAIN is not set")
 
 
 def get_paths():
@@ -172,52 +174,64 @@ def get_image_data(image):
         raise ValueError(
             f"Invalid image: {image}"
         )
-
     return repository, tag
 
+def get_ci_healthcheck(app):
+    extra_ci_data = app.get("extra_ci_data")
+    if not isinstance(extra_ci_data, dict):
+        raise ValueError(
+            "extra_ci_data must be an object"
+        )
 
-def get_healthcheck(app):
-    healthcheck = app["extra_ci_data"].get(
-        "healthcheck",
-        {}
-    )
-
+    healthcheck = extra_ci_data.get("healthcheck")
     if not isinstance(healthcheck, dict):
         raise ValueError(
-            "healthcheck must be an object"
+            "extra_ci_data.healthcheck must be an object"
         )
     return healthcheck
 
+def get_health_path(app, platform, type=None):
+    platform_app = platform.get("app", {})
+    if type == "healthPath" and platform_app.get("healthPath"):
+        return platform_app["healthPath"]
+
+    if type == "livePath" and platform_app.get("livePath"):
+        return platform_app["livePath"]
+
+    healthcheck = get_ci_healthcheck(app)
+    endpoints = healthcheck.get("endpoints")
+    if (
+        not isinstance(endpoints, list)
+        or not endpoints
+        or not all(
+            isinstance(endpoint, str) and endpoint.strip()
+            for endpoint in endpoints
+        )
+    ):
+        raise ValueError(
+            "extra_ci_data.healthcheck.endpoints "
+            "must be a non-empty list of paths"
+        )
+
+    if type == "healthPath":
+        return endpoints[0]
+    if type == "livePath":
+        return endpoints[1] if len(endpoints) > 1 else endpoints[0]
+    raise ValueError(
+        f"Unsupported health path type: {type}"
+    )
 
 def get_port(app, platform):
     platform_app = platform.get("app", {})
-
     if "port" in platform_app:
         return platform_app["port"]
 
-    healthcheck = get_healthcheck(app)
-
+    healthcheck = get_ci_healthcheck(app)
     if "app_port" in healthcheck:
         return healthcheck["app_port"]
-
-    return 80
-
-
-def get_health_path(app, platform):
-    platform_app = platform.get("app", {})
-
-    if platform_app.get("healthPath"):
-        return platform_app["healthPath"]
-
-    endpoints = get_healthcheck(app).get(
-        "endpoints",
-        []
-    )
-
-    if endpoints:
-        return endpoints[0]
-
-    return "/health"
+    raise ValueError(
+            f"Invalid value healthcheck Ports supplied"
+        )
 
 
 def get_volume_data(app_name, platform):
@@ -378,12 +392,10 @@ def construct_registry(app_name, app, platform, secret_file):
             "/",
         ),
         "healthPath": get_health_path(
-            app,
-            platform,
+            app, platform, "healthPath",
         ),
-        "livePath": application.get(
-            "livePath",
-            "/health",
+        "livePath": get_health_path(
+            app, platform, "livePath",
         ),
         "svc_monitor_enabled": service_monitor.get(
             "enabled",
@@ -496,6 +508,92 @@ def write_registry(registry_dir, app_name, registry):
         )
 
     return file_path
+
+def build_app_endpoints(root, apps):
+    if not DOMAIN:
+        raise ValueError("DOMAIN is not set")
+    domain = DOMAIN.strip()
+    if not domain:
+        raise ValueError("DOMAIN cannot be empty")
+
+    if "://" in domain:
+        domain = domain.split("://", 1)[1].rstrip("/")
+
+    endpoints_file = (
+        root
+        / "sys_monitor"
+        / "backend"
+        / "state"
+        / "app_endpoints.json"
+    )
+
+    app_endpoints = {}
+    for app_name, app in apps.items():
+        platform = load_platform_config(
+            app_name,
+            app["platform_file"],
+        )
+
+        application = platform.get("app", {})
+        service = platform.get("service", {})
+
+        if not isinstance(application, dict):
+            raise ValueError(
+                f"{app_name}: app must be an object"
+            )
+
+        if not isinstance(service, dict):
+            raise ValueError(
+                f"{app_name}: service must be an object"
+            )
+
+        service_name = normalize_service_name(
+            service.get("name", app_name)
+        )
+
+        base_url = f"https://{service_name}.{domain}"
+        readiness_path = get_health_path(
+            app, platform, "healthPath",
+        )
+
+        live_path = get_health_path(
+            app, platform, "livePath"
+        )
+
+        app_endpoints[service_name] = {
+            "url": base_url,
+            "readiness": (
+                f"{base_url}/{readiness_path.lstrip('/')}"
+            ),
+            "liveness": (
+                f"{base_url}/{live_path.lstrip('/')}"
+            ),
+        }
+
+    endpoints_file.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    data = {
+        "env": ENV,
+        "updated_at": datetime.now().astimezone().isoformat(),
+        "apps": app_endpoints,
+    }
+
+    with endpoints_file.open("w") as file:
+        json.dump(
+            data,
+            file,
+            indent=2,
+        )
+        file.write("\n")
+
+    print(
+        f"[PLATFORM] Application endpoints written: "
+        f"{endpoints_file}"
+    )
+    return endpoints_file
 
 def reconcile_app_registry(registry_dir, desired_apps):
     """
@@ -612,12 +710,83 @@ def build_one_app(root, registry_dir, app_name, app):
 
     return app_name, registry["service"], file_path
 
+def create_rollback_snapshot(root, registry_dir, env):
+    """
+    Snapshot the current registry before it is modified.
+    Stores all existing registry JSON files under:
+    gitops/state/rollback_options/<env>/<timestamp>/
+    Retains only the latest five snapshots per environment.
+    """
+
+    source_files = sorted(
+        path for path in registry_dir.glob("*.json")
+        if path.is_file()
+    )
+
+    if not source_files:
+        print(
+            f"[ROLLBACK] No existing registry files for {env}. "
+            "Skipping snapshot."
+        )
+        return None
+
+    snapshot_root = (
+        root / "gitops" / "state" / "rollback_options" / env
+    )
+    snapshot_root.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    snapshot_dir = snapshot_root / timestamp
+    temp_dir = snapshot_root / f".tmp-{timestamp}"
+    try:
+        # Build the snapshot in a temporary directory first.
+        # Rename it only after all files have been copied.
+        temp_dir.mkdir()
+
+        for source_file in source_files:
+            shutil.copy2(
+                source_file,
+                temp_dir / source_file.name
+            )
+
+        copied_files = list(temp_dir.glob("*.json"))
+
+        if len(copied_files) != len(source_files):
+            raise RuntimeError(
+                "Rollback snapshot is incomplete."
+            )
+
+        temp_dir.rename(snapshot_dir)
+
+    except Exception:
+        if temp_dir.exists():
+            shutil.rmtree(temp_dir)
+        raise
+
+    print(
+        f"[ROLLBACK] Snapshot created: {snapshot_dir} "
+        f"({len(source_files)} registry files)"
+    )
+
+    # Keep only the five newest snapshots for this environment.
+    snapshots = sorted(
+        (
+            path for path in snapshot_root.iterdir()
+            if path.is_dir() and not path.name.startswith(".tmp-")
+        ),
+        key=lambda path: path.name,
+        reverse=True
+    )
+
+    for old_snapshot in snapshots[5:]:
+        shutil.rmtree(old_snapshot)
+        print(
+            f"[ROLLBACK] Removed old snapshot: {old_snapshot.name}"
+        )
+    return snapshot_dir
 
 def main():
     require_env()
-
     root, manifest, registry_dir = get_paths()
-
     print(line())
     print("BUILD APPLICATION REGISTRY")
     print(line())
@@ -627,18 +796,15 @@ def main():
     print(line())
 
     apps = load_ci_data(manifest)
-    registry_dir.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
+    registry_dir.mkdir(parents=True, exist_ok=True)
+    rollback_snapshot = create_rollback_snapshot(root, registry_dir, ENV)
     desired_services = set()
+
     if not apps:
         success = True
         print("No applications found in CI manifest")
     else:
       futures = {}
-
       with ThreadPoolExecutor(
           max_workers=min(
               MAX_WORKERS,
@@ -679,6 +845,7 @@ def main():
     if not success:
         raise RuntimeError("One or more application registries failed")
 
+    build_app_endpoints(root, apps)
     print(
         f"Application registry build completed: "
         f"{len(apps)} application(s)"
