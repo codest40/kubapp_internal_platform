@@ -709,26 +709,32 @@ def build_one_app(root, registry_dir, app_name, app):
     print(
         f"[{app_name}] Registry written: {file_path}"
     )
-
     return app_name, registry["service"], file_path
+
 
 def create_rollback_snapshot(root, registry_dir, env):
     """
-    Snapshot the current registry before it is modified.
-    Stores all existing registry JSON files under:
+    Snapshot the current registry and Helm values before deployment.
+    Stores them under:
     gitops/state/rollback_options/<env>/<timestamp>/
     Retains only the latest five snapshots per environment.
     """
 
-    source_files = sorted(
+    registry_files = sorted(
         path for path in registry_dir.glob("*.json")
         if path.is_file()
     )
 
-    if not source_files:
+    values_dir = root / "gitops" / "envs" / env / "apps"
+
+    values_files = sorted(
+        values_dir.glob("*/values.yaml")
+    ) if values_dir.is_dir() else []
+
+    if not registry_files and not values_files:
         print(
-            f"[ROLLBACK] No existing registry files for {env}. "
-            "Skipping snapshot."
+            f"[ROLLBACK] No existing registry or Helm values "
+            f"files for {env}. Skipping snapshot."
         )
         return None
 
@@ -736,25 +742,50 @@ def create_rollback_snapshot(root, registry_dir, env):
         root / "gitops" / "state" / "rollback_options" / env
     )
     snapshot_root.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+
+    timestamp = datetime.now(timezone.utc).strftime(
+        "%Y%m%dT%H%M%S%fZ"
+    )
+
     snapshot_dir = snapshot_root / timestamp
     temp_dir = snapshot_root / f".tmp-{timestamp}"
+
     try:
         # Build the snapshot in a temporary directory first.
         # Rename it only after all files have been copied.
         temp_dir.mkdir()
+        registry_snapshot = temp_dir / "registry"
+        registry_snapshot.mkdir()
 
-        for source_file in source_files:
+        for source_file in registry_files:
             shutil.copy2(
                 source_file,
-                temp_dir / source_file.name
+                registry_snapshot / source_file.name
             )
 
-        copied_files = list(temp_dir.glob("*.json"))
+        values_snapshot = temp_dir / "envs" / "apps"
+        values_snapshot.mkdir(parents=True)
 
-        if len(copied_files) != len(source_files):
+        for source_file in values_files:
+            service_dir = values_snapshot / source_file.parent.name
+            service_dir.mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(
+                source_file,
+                service_dir / source_file.name
+            )
+
+        copied_registry = list(registry_snapshot.glob("*.json"))
+        copied_values = list(values_snapshot.glob("*/values.yaml"))
+
+        if len(copied_registry) != len(registry_files):
             raise RuntimeError(
-                "Rollback snapshot is incomplete."
+                "Rollback registry snapshot is incomplete."
+            )
+
+        if len(copied_values) != len(values_files):
+            raise RuntimeError(
+                "Rollback Helm values snapshot is incomplete."
             )
 
         temp_dir.rename(snapshot_dir)
@@ -766,7 +797,8 @@ def create_rollback_snapshot(root, registry_dir, env):
 
     print(
         f"[ROLLBACK] Snapshot created: {snapshot_dir} "
-        f"({len(source_files)} registry files)"
+        f"({len(registry_files)} registry files, "
+        f"{len(values_files)} Helm values files)"
     )
 
     # Keep only the five newest snapshots for this environment.
